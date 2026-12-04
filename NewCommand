@@ -1,0 +1,21 @@
+・SSH
+git@github.com:T-GitHub-K/5.git
+
+・フォルダー新規作成
+echo "# 5" >> README.md
+git init
+git add README.md
+git commit -m "first commit"
+git branch -M main
+git remote add origin git@github.com:T-GitHub-K/5.git
+git push -u origin main
+
+・すでにGitフォルダーが作成されていた場合
+git remote add origin git@github.com:T-GitHub-K/5.git
+git branch -M main
+git push -u origin main
+
+・他のPCで行う作業
+git clone <リポジトリのURL>
+git clone git@github.com:T-GitHub-K/5.git
+
