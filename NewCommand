@@ -19,3 +19,33 @@ git push -u origin main
 git clone <リポジトリのURL>
 git clone git@github.com:T-GitHub-K/5.git
 
+・SSHの中身
+type %USERPROFILE%\.ssh\id_ed25519.pub
+
+・GitHub　SSH登録
+手順1:SSH鍵が存在するか確認
+dir %USERPROFILE%\.ssh
+(PowerShellの場合は dir $env:USERPROFILE\.ssh)
+id_ed25519 と id_ed25519.pub(または id_rsa と id_rsa.pub)があれば鍵は作成済みです。なければ手順2へ進みます。
+
+手順2:鍵がなければ作成
+ssh-keygen -t ed25519 -C "your_email@example.com"
+保存先はそのままEnter、パスフレーズは任意です。
+
+手順3:公開鍵をGitHubに登録
+公開鍵を表示してコピーします。
+type %USERPROFILE%\.ssh\id_ed25519.pub
+GitHubにログインし、右上のアイコンから Settings → SSH and GPG keys → New SSH key を開きます。
+先ほどコピーした内容(ssh-ed25519 ... から始まる1行)を貼り付けて保存します。
+注意: 公開鍵は .pub の方です。.pub が付かない秘密鍵は絶対に貼り付けたり他人に渡したりしないでください。
+
+手順4:接続テスト
+ssh -T git@github.com
+初回は Are you sure you want to continue connecting? と聞かれるので yes と入力します。Hi ユーザー名! You've successfully authenticated... と表示されれば成功です。
+
+・SSH登録後
+C:\Users\pmail\pj1>ssh -T git@github.com
+Hi T-GitHub-K! You've successfully authenticated, but GitHub does not provide shell access.
+
+C:\Users\pmail\pj1>git clone git@github.com:T-GitHub-K/5.git
+
