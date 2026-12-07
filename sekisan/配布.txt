@@ -1,0 +1,1 @@
+python -m PyInstaller --clean --onedir --add-data "sekisan.py;." --collect-all streamlit launch_app.py
