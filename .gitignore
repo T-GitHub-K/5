@@ -19,3 +19,35 @@ dist/
 
 .env
 
+
+# --- ★ここから下を追加（AIエージェント固有の設定）---
+
+# 1. Google ADK チャット履歴・ローカルDB
+.adk/
+*.db
+*.sqlite
+*.sqlite3
+
+# 2. 社内ナレッジ・日報・共有ファイル（空フォルダ構造だけ残して中身を除外）
+**/knowledge/**
+!**/knowledge/
+!**/knowledge/**/
+!**/knowledge/**/.gitkeep
+
+**/shared_local_files/**
+!**/shared_local_files/
+!**/shared_local_files/.gitkeep
+
+# 3. 今後の外部連携用 認証トークン類（Gmail / Drive / Slack等）
+credentials.json
+token.json
+client_secret*.json
+*.pem
+*.key
+
+# 4. Windows / Mac / Office(Excel等) の一時ファイル
+~$*
+Thumbs.db
+desktop.ini
+.DS_Store
+
