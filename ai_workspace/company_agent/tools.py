@@ -9,6 +9,9 @@ from google.adk.agents import Agent
 from google.adk.tools import google_search
 from google.adk.tools.agent_tool import AgentTool
 
+from datetime import datetime
+import re
+
 BASE_DIR = Path(__file__).parent
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
@@ -126,6 +129,29 @@ def fetch_web_page(url: str) -> str:
         return "\n".join(parser.texts)[:5000]
     except Exception as e:
         return f"ページ取得エラー: {e}"
+
+# --- tools.py の一番下に追記（① ナレッジ自動蓄積ツール） ---
+
+def save_to_knowledge(folder_name: str, title: str, content: str) -> str:
+    """調査結果やまとめた知見を、指定された専門ナレッジフォルダ(knowledge配下)にファイルとして保存・蓄積する。
+    Args:
+        folder_name: 保存先のナレッジフォルダ名（例: 'keiri', 'daily_reports', 'taxi_trends'）
+        title: ファイルのタイトル（例: '東京大阪タクシー動向まとめ'）
+        content: 保存する本文テキスト（調査結果の要約やデータなど）
+    """
+    # フォルダ名・ファイル名に使えない記号を安全に除去
+    safe_folder = re.sub(r'[\\/:*?"<>|.]', "_", folder_name).strip("_") or "shared"
+    safe_title = re.sub(r'[\\/:*?"<>|]', "_", title).strip()
+
+    target_dir = BASE_DIR / "knowledge" / safe_folder
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    file_name = f"{today}_{safe_title}.md"
+    file_path = target_dir / file_name
+
+    file_path.write_text(content, encoding="utf-8")
+    return f"ナレッジを保存しました！ 保存先: knowledge/{safe_folder}/{file_name}"
 
 
 # --- 3. Google検索ツール（検索専門ミニエージェント） ---
