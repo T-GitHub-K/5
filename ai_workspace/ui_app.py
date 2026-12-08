@@ -1,7 +1,9 @@
-# ui_app.py（完全日本語・社内LAN共有対応チャットポータル）
+# ui_app.py（完全日本語・ファイル添付・社内LAN共有対応チャットポータル）
 import asyncio
+import io
 import uuid
 from pathlib import Path
+import openpyxl
 import yaml
 import streamlit as st
 from dotenv import load_dotenv
@@ -60,6 +62,54 @@ if "sessions" not in st.session_state:
     st.session_state.current_session_id = first_id
 
 
+# --- 添付ファイルをGeminiが読める形式(Part)に変換する関数 ---
+def convert_uploaded_file_to_part(uploaded_file) -> types.Part:
+    """添付されたExcel・CSV・TXT・PDF・画像を解析してAIへの入力データに変換する"""
+    raw_bytes = uploaded_file.getvalue()
+    fname = uploaded_file.name
+    suffix = Path(fname).suffix.lower()
+    mime = uploaded_file.type or ""
+
+    # 1. 画像ファイル（スクショ・写真等）はそのまま視覚データとして渡す
+    if suffix in (".png", ".jpg", ".jpeg", ".webp") or mime.startswith("image/"):
+        actual_mime = mime if mime.startswith("image/") else "image/png"
+        return types.Part.from_bytes(data=raw_bytes, mime_type=actual_mime)
+
+    # 2. PDFファイルは図表・スキャン文書も読めるようバイナリで直接渡す
+    if suffix == ".pdf" or mime == "application/pdf":
+        return types.Part.from_bytes(data=raw_bytes, mime_type="application/pdf")
+
+    # 3. Excelファイル(.xlsx / .xlsm)は全シートを展開してテキスト化
+    if suffix in (".xlsx", ".xlsm"):
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
+        lines = [f"【添付Excelファイル: {fname}】"]
+        for sheet in wb.sheetnames:
+            ws = wb[sheet]
+            lines.append(f"--- シート: {sheet} ---")
+            for row in ws.iter_rows(values_only=True):
+                if any(row):
+                    lines.append(" | ".join(str(c) if c is not None else "" for c in row))
+        text_data = "\n".join(lines)
+        if len(text_data) > 30000:
+            text_data = text_data[:30000] + "\n...(※データが大きいため先頭30,000文字を抜粋)"
+        return types.Part(text=text_data)
+
+    # 4. CSV・TXT・その他テキスト系（UTF-8 / Shift-JIS 自動判別）
+    decoded = None
+    for enc in ("utf-8-sig", "cp932"):
+        try:
+            decoded = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if decoded is None:
+        decoded = raw_bytes.decode("utf-8", errors="ignore")
+
+    if len(decoded) > 30000:
+        decoded = decoded[:30000] + "\n...(※データが大きいため先頭30,000文字を抜粋)"
+    return types.Part(text=f"【添付ファイル: {fname}】\n{decoded}")
+
+
 # --- 左サイドバー（完全日本語メニュー） ---
 with st.sidebar:
     st.title("🏢 総合AIメニュー")
@@ -87,7 +137,6 @@ with st.sidebar:
         st.toast("最新のエージェント構成を反映しました！")
         st.rerun()
 
-    # 現在登録されているサブエージェント一覧をカード表示
     config_dir = BASE_DIR / "company_agent" / "sub_agents_config"
     if config_dir.exists():
         yaml_files = sorted(config_dir.glob("*.yaml"))
@@ -103,8 +152,8 @@ with st.sidebar:
 # --- メイン画面（チャットエリア） ---
 st.header("💁 社内総合AIエージェント（総合受付）")
 st.caption(
-    "質問や業務依頼を入力すると、総合受付が自動的に最適な専門エージェントへ振り分けて回答します。"
-    "担当が存在しない分野の新規作成・統合・ナレッジ保存もチャットから指示できます。"
+    "質問や業務依頼を入力すると、総合受付が自動的に専門エージェントへ振り分けて回答します。"
+    "チャット欄左の「📎（＋）」から Excel・CSV・PDF・テキスト・画像ファイルを添付して質問することも可能です。"
 )
 
 current_id = st.session_state.current_session_id
@@ -113,31 +162,77 @@ current_sess = st.session_state.sessions[current_id]
 # これまでの会話ログを描画
 for msg in current_sess["messages"]:
     with st.chat_message(msg["role"]):
+        if msg.get("files"):
+            st.caption("📎 添付ファイル: " + " / ".join(f"`{fn}`" for fn in msg["files"]))
+        if msg.get("images"):
+            st.image(msg["images"], width=260)
         if msg.get("steps"):
             with st.expander("🔍 振り分け・実行ログを見る", expanded=False):
                 for step in msg["steps"]:
                     st.markdown(step)
         st.markdown(msg["content"])
 
-# チャット入力欄
-prompt = st.chat_input(
-    "質問や依頼を入力してください（例：交通費のルールを教えて ／ 名古屋のタクシー動向を調べてナレッジに保存して）"
+# ★ ファイル添付対応のチャット入力欄（複数ファイル同時添付OK）
+submission = st.chat_input(
+    "質問や依頼を入力（左のクリップから Excel / CSV / PDF / TXT / 画像を添付できます）",
+    accept_file="multiple",
+    file_type=["xlsx", "xlsm", "csv", "txt", "pdf", "md", "png", "jpg", "jpeg", "webp"],
 )
 
-if prompt:
-    if current_sess["title"] == "新しいチャット":
-        current_sess["title"] = prompt[:16] + ("..." if len(prompt) > 16 else "")
+if submission:
+    user_text = submission.text.strip()
+    uploaded_files = submission.files or []
 
-    current_sess["messages"].append({"role": "user", "content": prompt})
+    # ファイルだけ添付して無言で送信された場合の補完メッセージ
+    display_text = user_text if user_text else "添付したファイルの内容を確認して要約してください。"
+
+    if current_sess["title"] == "新しいチャット":
+        title_src = user_text or (uploaded_files[0].name if uploaded_files else "新しいチャット")
+        current_sess["title"] = title_src[:16] + ("..." if len(title_src) > 16 else "")
+
+    file_names = [f.name for f in uploaded_files]
+    image_previews = [
+        f.getvalue()
+        for f in uploaded_files
+        if Path(f.name).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+    ]
+
+    current_sess["messages"].append(
+        {
+            "role": "user",
+            "content": display_text,
+            "files": file_names,
+            "images": image_previews,
+        }
+    )
+
     with st.chat_message("user"):
-        st.markdown(prompt)
+        if file_names:
+            st.caption("📎 添付ファイル: " + " / ".join(f"`{fn}`" for fn in file_names))
+        if image_previews:
+            st.image(image_previews, width=260)
+        st.markdown(display_text)
+
+    # AIへ送るパーツ（添付ファイル群 ＋ 質問文）を組み立てる
+    message_parts = []
+    for uf in uploaded_files:
+        try:
+            message_parts.append(convert_uploaded_file_to_part(uf))
+        except Exception as e:
+            message_parts.append(types.Part(text=f"【添付ファイル読込エラー ({uf.name}): {e}】"))
+
+    if file_names:
+        file_list_note = "（添付ファイル名: " + ", ".join(file_names) + "）\n"
+        message_parts.append(types.Part(text=file_list_note + display_text))
+    else:
+        message_parts.append(types.Part(text=display_text))
 
     with st.chat_message("assistant"):
         steps_log = []
         final_chunks = []
 
         async def _run_turn():
-            user_msg = types.Content(role="user", parts=[types.Part(text=prompt)])
+            user_msg = types.Content(role="user", parts=message_parts)
             async for event in st.session_state.runner.run_async(
                 user_id=st.session_state.user_id,
                 session_id=current_id,
@@ -160,7 +255,7 @@ if prompt:
                         final_chunks.append("\n".join(texts))
                         steps_log.append(f"✅ **{author}** が回答を作成完了")
 
-        with st.spinner("担当エージェントが調査・処理しています..."):
+        with st.spinner("添付ファイルの解析・担当エージェントでの調査を行っています..."):
             try:
                 st.session_state.event_loop.run_until_complete(_run_turn())
                 answer_text = "\n\n".join(final_chunks) if final_chunks else "処理が完了しました。"
