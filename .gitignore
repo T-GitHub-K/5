@@ -38,6 +38,28 @@ dist/
 !**/shared_local_files/
 !**/shared_local_files/.gitkeep
 
+# 運用中に自動生成される個人履歴・一時ファイル・退避データ
+**/_chat_history/**
+!**/_chat_history/
+!**/_chat_history/**/
+!**/_chat_history/**/.gitkeep
+
+**/_staging_uploads/**
+!**/_staging_uploads/
+!**/_staging_uploads/**/
+!**/_staging_uploads/**/.gitkeep
+
+**/.ai_text_cache/**
+!**/.ai_text_cache/
+!**/.ai_text_cache/**/
+!**/.ai_text_cache/**/.gitkeep
+
+**/sub_agents_config/_archive/**
+!**/sub_agents_config/_archive/
+!**/sub_agents_config/_archive/**/
+!**/sub_agents_config/_archive/**/.gitkeep
+
+
 # 3. 今後の外部連携用 認証トークン類（Gmail / Drive / Slack等）
 credentials.json
 token.json

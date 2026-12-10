@@ -1,10 +1,14 @@
-# ui_app.py（完全日本語・ファイル添付・右スライド式ツリーグラフ・社内LAN共有対応）
+# ui_app.py（ゲスト併用・社員別暗証番号つき履歴保存・全形式添付・WordマニュアルDL・右ツリー対応）
 import asyncio
-import io
+import base64
+import hashlib
 import json
+import mimetypes
+import re
+import secrets
 import uuid
+from datetime import datetime
 from pathlib import Path
-import openpyxl
 import yaml
 import streamlit as st
 import streamlit.components.v1 as components
@@ -17,6 +21,10 @@ load_dotenv(BASE_DIR / "company_agent" / ".env", override=True)
 from google.adk.runners import InMemoryRunner
 from google.genai import types
 import company_agent.agent as agent_module
+from company_agent.manual_generator import generate_system_manual_docx
+from company_agent.tools import extract_any_bytes_text, save_staged_uploads
+
+HISTORY_DIR = BASE_DIR / "company_agent" / "_chat_history"
 
 st.set_page_config(
     page_title="社内総合AIエージェント",
@@ -24,11 +32,31 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- 右端フローティングボタン＆右側スティッキーパネル用CSS ---
+# --- チャット内のタイトル・セクション文字サイズ統一 ＆ 右ドロワー用CSS ---
 st.markdown(
     """
     <style>
-    /* 普段は右端に控えめに張り付く「ツリー表示」タブボタン */
+    [data-testid="stChatMessageContent"] h1 {
+        font-size: 1.45rem !important;
+        font-weight: 700 !important;
+        border-bottom: 2px solid #2ea043;
+        padding-bottom: 0.25rem;
+        margin-top: 0.4rem !important;
+        margin-bottom: 0.75rem !important;
+    }
+    [data-testid="stChatMessageContent"] h2 {
+        font-size: 1.18rem !important;
+        font-weight: 700 !important;
+        margin-top: 0.9rem !important;
+        margin-bottom: 0.45rem !important;
+    }
+    [data-testid="stChatMessageContent"] h3 {
+        font-size: 1.03rem !important;
+        font-weight: 600 !important;
+        margin-top: 0.65rem !important;
+        margin-bottom: 0.3rem !important;
+    }
+
     .st-key-floating_tree_open_btn {
         position: fixed !important;
         right: 0px !important;
@@ -53,7 +81,6 @@ st.markdown(
         border-color: #3fb950 !important;
     }
 
-    /* 展開時の右側ツリーパネル（スクロールしても右側に追従） */
     .st-key-right_tree_drawer {
         position: sticky !important;
         top: 3.6rem !important;
@@ -68,14 +95,172 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# --- ブラウザ（利用者）ごとの専用ランナーとセッション初期化 ---
+
+# =====================================================================
+# 社員別チャット履歴の暗号化認証＆ディスク保存・読込ヘルパー
+# =====================================================================
+def _normalize_user_key(raw_name: str) -> str:
+    """社員名・IDを安全なファイル名キーに正規化する（英字は小文字統一）"""
+    cleaned = re.sub(r'[\\/:*?"<>|.\s]+', "_", raw_name.strip())
+    return cleaned.lower().strip("_")
+
+
+def _get_user_history_path(user_key: str) -> Path:
+    HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+    return HISTORY_DIR / f"{user_key}.json"
+
+
+def _hash_pin(pin: str, salt_hex: str) -> str:
+    """暗証番号をPBKDF2-HMAC-SHA256で安全にハッシュ化する（平文保存しない）"""
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        pin.encode("utf-8"),
+        bytes.fromhex(salt_hex),
+        100_000,
+    )
+    return dk.hex()
+
+
+def _serialize_sessions(sessions: dict) -> dict:
+    """メモリ上のセッション辞書をJSON保存可能な形式に変換する"""
+    out = {}
+    for sid, sdata in sessions.items():
+        clean_msgs = []
+        for m in sdata.get("messages", []):
+            # 画像プレビューは500KB以下のものだけBase64化して保存（容量肥大化防止）
+            b64_imgs = []
+            for img_bytes in m.get("images", []) or []:
+                if isinstance(img_bytes, (bytes, bytearray)) and len(img_bytes) <= 500 * 1024:
+                    b64_imgs.append(base64.b64encode(img_bytes).decode("ascii"))
+            clean_msgs.append(
+                {
+                    "role": m.get("role", "user"),
+                    "content": m.get("content", ""),
+                    "files": m.get("files", []),
+                    "images_b64": b64_imgs,
+                    "steps": m.get("steps", []),
+                }
+            )
+        out[sid] = {
+            "title": sdata.get("title", "新しいチャット"),
+            "messages": clean_msgs,
+            "invocations": sdata.get("invocations", []),
+        }
+    return out
+
+
+def _deserialize_sessions(raw_sessions: dict) -> dict:
+    """JSONから読み込んだセッション辞書を画面表示用に戻す"""
+    out = {}
+    for sid, sdata in (raw_sessions or {}).items():
+        restored_msgs = []
+        for m in sdata.get("messages", []):
+            imgs = []
+            for b64 in m.get("images_b64", []) or []:
+                try:
+                    imgs.append(base64.b64decode(b64))
+                except Exception:
+                    pass
+            restored_msgs.append(
+                {
+                    "role": m.get("role", "user"),
+                    "content": m.get("content", ""),
+                    "files": m.get("files", []),
+                    "images": imgs,
+                    "steps": m.get("steps", []),
+                }
+            )
+        out[sid] = {
+            "title": sdata.get("title", "新しいチャット"),
+            "messages": restored_msgs,
+            "invocations": sdata.get("invocations", []),
+            # ディスクから復元した目印（続きを話す際に過去文脈をAIへ自動引き継ぎするため）
+            "needs_context_hydration": bool(restored_msgs),
+        }
+    return out
+
+
+def authenticate_or_register_user(raw_name: str, pin: str) -> tuple[bool, str, dict | None]:
+    """社員名＋暗証番号で認証または初回登録を行い、保存済みセッションを返す"""
+    user_key = _normalize_user_key(raw_name)
+    if not user_key:
+        return False, "お名前（または社員ID）を入力してください。", None
+    if not pin:
+        return False, "なりすまし防止のため、任意の暗証番号（数字など）を入力してください。", None
+
+    fpath = _get_user_history_path(user_key)
+    if not fpath.exists():
+        # 初回利用：暗証番号をハッシュ化して新規プロファイル作成
+        salt_hex = secrets.token_hex(16)
+        new_record = {
+            "display_name": raw_name.strip(),
+            "user_key": user_key,
+            "auth": {"salt": salt_hex, "pin_hash": _hash_pin(pin, salt_hex)},
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+            "current_session_id": None,
+            "sessions": {},
+        }
+        fpath.write_text(json.dumps(new_record, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True, f"✨ '{raw_name.strip()}' さんを新規登録しました！今後の履歴は自動保存されます。", new_record
+
+    # 2回目以降：暗証番号の照合
+    try:
+        record = json.loads(fpath.read_text(encoding="utf-8"))
+    except Exception as e:
+        return False, f"履歴ファイルの読み込みに失敗しました: {e}", None
+
+    auth_info = record.get("auth") or {}
+    salt_hex = auth_info.get("salt")
+    saved_hash = auth_info.get("pin_hash")
+
+    if not salt_hex or not saved_hash:
+        # 管理者がauth欄をリセットした場合の再設定対応
+        new_salt = secrets.token_hex(16)
+        record["auth"] = {"salt": new_salt, "pin_hash": _hash_pin(pin, new_salt)}
+        fpath.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True, f"🔑 '{record.get('display_name', raw_name)}' さんの暗証番号を再設定しました！", record
+
+    if not secrets.compare_digest(_hash_pin(pin, salt_hex), saved_hash):
+        return False, "⚠️ 暗証番号が一致しません。", None
+
+    return True, f"🔓 おかえりなさい、{record.get('display_name', raw_name.strip())} さん！前回の履歴を復元しました。", record
+
+
+def save_current_user_history():
+    """ログイン中の社員がいる場合のみ、現在の全チャット履歴をディスクへ自動保存する"""
+    user_key = st.session_state.get("logged_user_key")
+    if not user_key:
+        return  # ゲストモード時は一切ディスクに保存しない
+    fpath = _get_user_history_path(user_key)
+    if not fpath.exists():
+        return
+    try:
+        record = json.loads(fpath.read_text(encoding="utf-8"))
+        record["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        record["current_session_id"] = st.session_state.get("current_session_id")
+        record["sessions"] = _serialize_sessions(st.session_state.get("sessions", {}))
+        fpath.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+# =====================================================================
+# ランナー＆セッション初期化（デフォルト＝ゲスト一時モード）
+# =====================================================================
 if "event_loop" not in st.session_state:
     st.session_state.event_loop = asyncio.new_event_loop()
 
 if "user_id" not in st.session_state:
-    st.session_state.user_id = f"user_{uuid.uuid4().hex[:8]}"
+    st.session_state.user_id = f"guest_{uuid.uuid4().hex[:8]}"
 
-# ★ 初期状態は右側に隠しておく（False）
+if "logged_user_key" not in st.session_state:
+    st.session_state.logged_user_key = None  # None = ゲスト利用中
+if "logged_display_name" not in st.session_state:
+    st.session_state.logged_display_name = None
+
+if "created_adk_sessions" not in st.session_state:
+    st.session_state.created_adk_sessions = set()
+
 if "show_tree_drawer" not in st.session_state:
     st.session_state.show_tree_drawer = False
 
@@ -84,28 +269,35 @@ if "show_knowledge_layer" not in st.session_state:
 
 
 def refresh_agents_and_runner(rebuild_runner: bool = False):
-    """最新のYAML構成をメモリ上のroot_agentへ同期する"""
     agent_module._sync_root_sub_agents()
     if rebuild_runner or "runner" not in st.session_state:
         st.session_state.runner = InMemoryRunner(
             agent=agent_module.root_agent,
             app_name="company_agent",
         )
+        st.session_state.created_adk_sessions = set()
 
 
 refresh_agents_and_runner()
 
 
-def create_new_chat_session() -> str:
-    """新しいチャットセッションを作成してIDを返す"""
-    new_id = str(uuid.uuid4())
-    st.session_state.event_loop.run_until_complete(
-        st.session_state.runner.session_service.create_session(
-            app_name="company_agent",
-            user_id=st.session_state.user_id,
-            session_id=new_id,
+def ensure_adk_session(session_id: str):
+    """ADKのメモリランナー内に指定セッションIDが存在することを保証する"""
+    pair = (st.session_state.user_id, session_id)
+    if pair not in st.session_state.created_adk_sessions:
+        st.session_state.event_loop.run_until_complete(
+            st.session_state.runner.session_service.create_session(
+                app_name="company_agent",
+                user_id=st.session_state.user_id,
+                session_id=session_id,
+            )
         )
-    )
+        st.session_state.created_adk_sessions.add(pair)
+
+
+def create_new_chat_session() -> str:
+    new_id = str(uuid.uuid4())
+    ensure_adk_session(new_id)
     return new_id
 
 
@@ -117,9 +309,31 @@ if "sessions" not in st.session_state:
     st.session_state.current_session_id = first_id
 
 
-# --- ツリーグラフ用データ構築（エージェント・ツール・ナレッジ箱・ファイル一覧） ---
+# --- 共通書式ルール(common_rules.md) 編集モーダル ---
+@st.dialog("📐 全エージェント共通：出力書式ルールの編集", width="large")
+def open_common_rules_editor():
+    st.caption(
+        "ここに書いた書式ルール（`company_agent/common_rules.md`）は、**すべての専門サブエージェント＆総合受付に一括適用**されます。"
+    )
+    rules_path = agent_module.COMMON_RULES_PATH
+    if not rules_path.exists():
+        agent_module.load_common_rules()
+    current_text = rules_path.read_text(encoding="utf-8")
+
+    edited_text = st.text_area(
+        "共通フォーマット・見出し・太字ルール（Markdown形式）",
+        value=current_text,
+        height=320,
+    )
+    if st.button("💾 保存して全エージェントに即時反映", type="primary", use_container_width=True):
+        rules_path.write_text(edited_text.strip() + "\n", encoding="utf-8")
+        refresh_agents_and_runner()
+        st.toast("共通書式ルールを更新し、全エージェントに反映しました！")
+        st.rerun()
+
+
+# --- ツリーグラフ用データ構築 ---
 def _extract_tool_meta(tool_obj) -> tuple[str, str]:
-    """ADKのAgentToolおよびPython関数ツールから名前と説明文を取得する"""
     t_name = getattr(tool_obj, "name", None) or getattr(tool_obj, "__name__", None) or str(tool_obj)
     desc = getattr(tool_obj, "description", None)
     if not desc:
@@ -129,13 +343,11 @@ def _extract_tool_meta(tool_obj) -> tuple[str, str]:
 
 
 def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = True) -> dict:
-    """現在のエージェント組織・ツール・ナレッジフォルダ構成と実行ハイライト情報を組み立てる"""
     root = agent_module.root_agent
     config_dir = BASE_DIR / "company_agent" / "sub_agents_config"
     knowledge_root = BASE_DIR / "company_agent" / "knowledge"
     shared_local_dir = BASE_DIR / "company_agent" / "shared_local_files"
 
-    # YAML設定から各サブエージェントのナレッジ箱対応表を取得
     yaml_cfg_map = {}
     if config_dir.exists():
         for yf in sorted(config_dir.glob("*.yaml")):
@@ -155,7 +367,6 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
     nodes = []
     edges = []
 
-    # Layer 0: 総合受付エージェント
     root_id = f"agent:{root.name}"
     nodes.append(
         {
@@ -172,14 +383,13 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
         }
     )
 
-    # Layer 1: サブエージェント群（左にYAML専門担当、右端に編成管理担当を配置）
     sub_agents = list(getattr(root, "sub_agents", []) or [])
     yaml_subs = [sa for sa in sub_agents if sa.name != "agent_creator_support"]
     creator_subs = [sa for sa in sub_agents if sa.name == "agent_creator_support"]
     ordered_subs = [*yaml_subs, *creator_subs]
 
-    tool_registry = {}  # tool_name -> {"desc": str, "parents": list[int]}
-    knowledge_registry = {}  # folder_name -> {"parents": list[str]}
+    tool_registry = {}
+    knowledge_registry = {}
 
     for idx, sa in enumerate(ordered_subs):
         sa_id = f"agent:{sa.name}"
@@ -187,7 +397,7 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
         k_folder = cfg.get("knowledge_folder", "")
         nodes.append(
             {
-                "id": sa_id,
+                "id": sa.id if hasattr(sa, "id") else sa_id,
                 "label": sa.name,
                 "kind": "agent",
                 "layer": 1,
@@ -202,12 +412,12 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
                 "files": [],
             }
         )
+        nodes[-1]["id"] = sa_id
         edge_key = f"{root_id}->{sa_id}"
         edges.append(
             {"source": root_id, "target": sa_id, "active": edge_key in active_edge_set}
         )
 
-        # サブエージェントが持つツールを走査
         for t in getattr(sa, "tools", []) or []:
             t_name, t_desc = _extract_tool_meta(t)
             t_id = f"tool:{t_name}"
@@ -226,7 +436,6 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
             knowledge_registry[k_folder]["owners"].append(sa.name)
             knowledge_registry[k_folder]["order_hints"].append(idx)
 
-    # Layer 2: ツール群（親エージェントの横位置平均で自動整列 → 添付画像と同じく左右に綺麗に分離）
     sorted_tools = sorted(
         tool_registry.items(),
         key=lambda item: (
@@ -259,11 +468,10 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
             }
         )
 
-    # Layer 3: ナレッジフォルダ＆共有ローカルファイル階層（表示ON時）
     if include_knowledge:
         if knowledge_root.exists():
             for d in sorted(knowledge_root.iterdir()):
-                if d.is_dir() and not d.name.startswith("_"):
+                if d.is_dir() and not d.name.startswith(("_", ".")):
                     knowledge_registry.setdefault(
                         d.name, {"owners": ["(未割当フォルダ)"], "order_hints": [50]}
                     )
@@ -281,7 +489,9 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
             folder_path = knowledge_root / folder_name
             file_list = []
             if folder_path.exists():
-                file_list = sorted([f.name for f in folder_path.iterdir() if f.is_file()])
+                file_list = sorted(
+                    [f.name for f in folder_path.iterdir() if f.is_file() and not f.name.startswith(".")]
+                )
 
             nodes.append(
                 {
@@ -298,8 +508,7 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
                 }
             )
 
-            # search_knowledge / save_to_knowledge からナレッジ箱へ結線
-            for kn_tool in ("search_knowledge", "save_to_knowledge"):
+            for kn_tool in ("search_knowledge", "save_to_knowledge", "import_uploaded_files"):
                 if kn_tool in tool_registry:
                     src_t = f"tool:{kn_tool}"
                     e_key = f"{src_t}->{k_id}"
@@ -307,11 +516,12 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
                         {"source": src_t, "target": k_id, "active": e_key in active_edge_set}
                     )
 
-        # shared_local_files フォルダも表示
         if "read_local_files" in tool_registry:
             shared_files = []
             if shared_local_dir.exists():
-                shared_files = sorted([f.name for f in shared_local_dir.iterdir() if f.is_file()])
+                shared_files = sorted(
+                    [f.name for f in shared_local_dir.iterdir() if f.is_file() and not f.name.startswith(".")]
+                )
             sh_id = "know:__shared_local__"
             nodes.append(
                 {
@@ -327,20 +537,21 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
                     "files": shared_files,
                 }
             )
-            sh_edge = f"tool:read_local_files->{sh_id}"
-            edges.append(
-                {
-                    "source": "tool:read_local_files",
-                    "target": sh_id,
-                    "active": sh_edge in active_edge_set,
-                }
-            )
+            for l_tool in ("read_local_files", "import_uploaded_files"):
+                if l_tool in tool_registry:
+                    sh_edge = f"tool:{l_tool}->{sh_id}"
+                    edges.append(
+                        {
+                            "source": f"tool:{l_tool}",
+                            "target": sh_id,
+                            "active": sh_edge in active_edge_set,
+                        }
+                    )
 
     return {"nodes": nodes, "edges": edges}
 
 
 def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
-    """ADK Web風のダークテーマ・ズーム/ドラッグ/全画面対応SVGツリーグラフを描画する"""
     safe_json = json.dumps(graph_data, ensure_ascii=False).replace("</", "<\\/")
 
     html_code = f"""
@@ -362,8 +573,6 @@ def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
       #wrap:fullscreen {{ border-radius: 0; border: none; }}
       svg {{ width: 100%; height: 100%; cursor: grab; display: block; }}
       svg:active {{ cursor: grabbing; }}
-
-      /* 右上コントロールボタン群（添付画像の[⛶]ボタン＋ズーム操作） */
       .toolbar {{
         position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; z-index: 20;
       }}
@@ -374,16 +583,12 @@ def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
         transition: all 0.15s ease;
       }}
       .tool-btn:hover {{ background: #2ea043; color: #fff; border-color: #3fb950; }}
-
-      /* 左上凡例バッジ */
       .legend {{
         position: absolute; top: 10px; left: 12px; display: flex; gap: 10px;
         font-size: 11px; color: #8b949e; pointer-events: none; z-index: 15;
         background: rgba(9, 11, 16, 0.72); padding: 4px 8px; border-radius: 6px;
       }}
       .dot {{ display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }}
-
-      /* ノードクリック時の下部詳細ドロワー */
       #inspector {{
         position: absolute; left: 10px; right: 10px; bottom: 10px;
         max-height: 44%; overflow-y: auto;
@@ -408,7 +613,7 @@ def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
     <body>
     <div id="wrap">
       <div class="legend">
-        <span><i class="dot" style="background:#198754;border:1px solid #3fb950;"></i>実行・参照パス</span>
+        <span><i class="dot" style="background:#198754;border:1px solid #3fb950;"></i>実行・参照・取込パス</span>
         <span><i class="dot" style="background:#262b35;border:1px solid #525965;"></i>待機ノード</span>
         <span>🖱️ ホイール拡大 / ドラッグ移動 / ノードクリックで詳細</span>
       </div>
@@ -457,7 +662,6 @@ def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
       const LAYER_Y = {{ 0: 60, 1: 185, 2: 320, 3: 455 }};
       const NODE_H = 34;
 
-      // レイヤーごとにグループ化し、テキスト幅に応じて横座標を計算
       const layers = {{}};
       DATA.nodes.forEach(n => {{
         if (!layers[n.layer]) layers[n.layer] = [];
@@ -489,7 +693,6 @@ def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
         }});
       }});
 
-      // エッジ描画（緑のアクティブ線を常に前面に描画）
       DATA.edges.forEach(e => {{
         const s = posMap[e.source];
         const t = posMap[e.target];
@@ -515,7 +718,6 @@ def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
         }}
       }});
 
-      // ノード描画
       DATA.nodes.forEach(n => {{
         const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
         g.setAttribute("class", "node-group");
@@ -594,7 +796,6 @@ def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
         document.getElementById("inspector").style.display = "none";
       }});
 
-      // ズーム＆ドラッグパン制御
       let scale = 1, tx = 0, ty = 0, dragging = false, startX = 0, startY = 0;
       function applyTransform() {{
         vp.setAttribute("transform", `translate(${{tx}}, ${{ty}}) scale(${{scale}})`);
@@ -674,51 +875,110 @@ def open_tree_modal(graph_data: dict, inv_label: str):
 
 # --- 添付ファイルをGeminiが読める形式(Part)に変換する関数 ---
 def convert_uploaded_file_to_part(uploaded_file) -> types.Part:
-    """添付されたExcel・CSV・TXT・PDF・画像を解析してAIへの入力データに変換する"""
     raw_bytes = uploaded_file.getvalue()
     fname = uploaded_file.name
     suffix = Path(fname).suffix.lower()
-    mime = uploaded_file.type or ""
+    guessed_mime, _ = mimetypes.guess_type(fname)
+    mime = uploaded_file.type or guessed_mime or ""
 
-    if suffix in (".png", ".jpg", ".jpeg", ".webp") or mime.startswith("image/"):
+    if suffix in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp") or mime.startswith("image/"):
         actual_mime = mime if mime.startswith("image/") else "image/png"
         return types.Part.from_bytes(data=raw_bytes, mime_type=actual_mime)
 
     if suffix == ".pdf" or mime == "application/pdf":
         return types.Part.from_bytes(data=raw_bytes, mime_type="application/pdf")
 
-    if suffix in (".xlsx", ".xlsm"):
-        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
-        lines = [f"【添付Excelファイル: {fname}】"]
-        for sheet in wb.sheetnames:
-            ws = wb[sheet]
-            lines.append(f"--- シート: {sheet} ---")
-            for row in ws.iter_rows(values_only=True):
-                if any(row):
-                    lines.append(" | ".join(str(c) if c is not None else "" for c in row))
-        text_data = "\n".join(lines)
-        if len(text_data) > 30000:
-            text_data = text_data[:30000] + "\n...(※データが大きいため先頭30,000文字を抜粋)"
-        return types.Part(text=text_data)
+    if suffix in (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".mp4", ".webm", ".mov") or mime.startswith(
+        ("audio/", "video/")
+    ):
+        actual_mime = mime or ("audio/mp3" if suffix == ".mp3" else "video/mp4")
+        return types.Part.from_bytes(data=raw_bytes, mime_type=actual_mime)
 
-    decoded = None
-    for enc in ("utf-8-sig", "cp932"):
-        try:
-            decoded = raw_bytes.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if decoded is None:
-        decoded = raw_bytes.decode("utf-8", errors="ignore")
-
-    if len(decoded) > 30000:
-        decoded = decoded[:30000] + "\n...(※データが大きいため先頭30,000文字を抜粋)"
-    return types.Part(text=f"【添付ファイル: {fname}】\n{decoded}")
+    extracted = extract_any_bytes_text(fname, raw_bytes)
+    if len(extracted) > 40000:
+        extracted = extracted[:40000] + "\n...(※データが大きいため先頭40,000文字を抜粋)"
+    return types.Part(text=f"【添付ファイル: {fname}】\n{extracted}")
 
 
-# --- 左サイドバー（完全日本語メニュー） ---
+# =====================================================================
+# 左サイドバー（社員別ログイン／ゲスト表示・履歴管理・マニュアルDL）
+# =====================================================================
 with st.sidebar:
     st.title("🏢 総合AIメニュー")
+
+    # --- 👤 利用者ステータス ＆ 社員別ログイン（名前＋暗証番号、URLに番号は絶対に出さない） ---
+    if st.session_state.logged_user_key:
+        st.success(f"🟢 **{st.session_state.logged_display_name}** さん（自動保存ON）")
+        if st.button("🚪 ログアウト（ゲストへ戻る）", use_container_width=True):
+            save_current_user_history()
+            st.session_state.logged_user_key = None
+            st.session_state.logged_display_name = None
+            st.session_state.user_id = f"guest_{uuid.uuid4().hex[:8]}"
+            fresh_id = create_new_chat_session()
+            st.session_state.sessions = {
+                fresh_id: {"title": "新しいチャット", "messages": [], "invocations": []}
+            }
+            st.session_state.current_session_id = fresh_id
+            st.query_params.clear()
+            st.rerun()
+    else:
+        st.info("👤 **ゲスト利用中**（一時利用・保存なし）")
+        url_prefill_name = st.query_params.get("user", "")
+        with st.expander("🔐 社員ログイン（履歴の保存・引継ぎ）", expanded=bool(url_prefill_name)):
+            st.caption("初回は任意の暗証番号を決めて入力すると自動登録されます（※番号はURLに出ません）。")
+            with st.form("employee_login_form", clear_on_submit=False):
+                inp_name = st.text_input("お名前 / 社員ID", value=url_prefill_name, placeholder="例: kawamura")
+                inp_pin = st.text_input("暗証番号（任意の数字等）", type="password", placeholder="例: 1234")
+                keep_name_in_url = st.checkbox("次回用に名前だけURLに残す（番号は残しません）", value=False)
+                login_submitted = st.form_submit_button("🔓 履歴読込 / 新規登録", use_container_width=True)
+
+            if login_submitted:
+                ok, msg, record = authenticate_or_register_user(inp_name, inp_pin)
+                if not ok:
+                    st.error(msg)
+                else:
+                    # ゲスト中にすでに会話していたチャットがあれば、消さずに自分の履歴へ合流させる
+                    guest_non_empty = {
+                        sid: sdata
+                        for sid, sdata in st.session_state.sessions.items()
+                        if sdata.get("messages")
+                    }
+
+                    st.session_state.logged_user_key = record["user_key"]
+                    st.session_state.logged_display_name = record["display_name"]
+                    st.session_state.user_id = f"emp_{record['user_key']}"
+
+                    restored = _deserialize_sessions(record.get("sessions", {}))
+                    restored.update(guest_non_empty)
+
+                    if not restored:
+                        first_emp_sid = create_new_chat_session()
+                        restored = {
+                            first_emp_sid: {"title": "新しいチャット", "messages": [], "invocations": []}
+                        }
+                        target_sid = first_emp_sid
+                    else:
+                        for sid in restored:
+                            ensure_adk_session(sid)
+                        saved_curr = record.get("current_session_id")
+                        if guest_non_empty:
+                            target_sid = list(guest_non_empty.keys())[-1]
+                        elif saved_curr in restored:
+                            target_sid = saved_curr
+                        else:
+                            target_sid = list(restored.keys())[-1]
+
+                    st.session_state.sessions = restored
+                    st.session_state.current_session_id = target_sid
+                    save_current_user_history()
+
+                    # URLには暗証番号を絶対に出さない（チェックON時のみ名前だけセット）
+                    st.query_params.clear()
+                    if keep_name_in_url:
+                        st.query_params["user"] = record["display_name"]
+
+                    st.toast(msg)
+                    st.rerun()
 
     if st.button("➕ 新しいチャットを始める", use_container_width=True, type="primary"):
         new_id = create_new_chat_session()
@@ -728,9 +988,9 @@ with st.sidebar:
             "invocations": [],
         }
         st.session_state.current_session_id = new_id
+        save_current_user_history()
         st.rerun()
 
-    # サイドバーからも右側ツリーグラフを開閉可能
     drawer_btn_label = (
         "▶ 右側のツリーグラフを隠す"
         if st.session_state.show_tree_drawer
@@ -740,21 +1000,49 @@ with st.sidebar:
         st.session_state.show_tree_drawer = not st.session_state.show_tree_drawer
         st.rerun()
 
+    if st.button("📐 共通書式ルールを編集", use_container_width=True):
+        open_common_rules_editor()
+
+    st.download_button(
+        label="📥 運用マニュアル (.docx) をDL",
+        data=generate_system_manual_docx(),
+        file_name="社内総合AIエージェント_運用マニュアル.docx",
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        use_container_width=True,
+    )
+
     st.divider()
     st.subheader("💬 チャット履歴")
     for sid, sdata in list(st.session_state.sessions.items())[::-1]:
         is_current = sid == st.session_state.current_session_id
         prefix = "🟢 " if is_current else "⚪ "
-        if st.button(f"{prefix}{sdata['title']}", key=f"sess_{sid}", use_container_width=True):
+        c_sel, c_del = st.columns([5, 1])
+        if c_sel.button(f"{prefix}{sdata['title']}", key=f"sess_{sid}", use_container_width=True):
+            ensure_adk_session(sid)
             st.session_state.current_session_id = sid
+            save_current_user_history()
+            st.rerun()
+        if c_del.button("🗑️", key=f"del_{sid}", help="このチャット履歴を削除します"):
+            st.session_state.sessions.pop(sid, None)
+            if not st.session_state.sessions:
+                fallback_id = create_new_chat_session()
+                st.session_state.sessions[fallback_id] = {
+                    "title": "新しいチャット",
+                    "messages": [],
+                    "invocations": [],
+                }
+                st.session_state.current_session_id = fallback_id
+            elif st.session_state.current_session_id == sid:
+                st.session_state.current_session_id = list(st.session_state.sessions.keys())[-1]
+            save_current_user_history()
             st.rerun()
 
     st.divider()
     col1, col2 = st.columns([3, 1])
     col1.subheader("🤖 稼働中の担当AI")
-    if col2.button("🔄", help="フォルダに追加・変更されたエージェント構成を再読み込みします"):
+    if col2.button("🔄", help="フォルダに追加・変更されたエージェント構成と共通書式を再読み込みします"):
         refresh_agents_and_runner()
-        st.toast("最新のエージェント構成を反映しました！")
+        st.toast("最新のエージェント構成・共通書式を反映しました！")
         st.rerun()
 
     config_dir = BASE_DIR / "company_agent" / "sub_agents_config"
@@ -769,25 +1057,23 @@ with st.sidebar:
                 st.caption(f"📁 ナレッジ箱: `knowledge/{cfg.get('knowledge_folder', '-')}`")
 
 
-# --- 右端に隠れている時のフローティング展開タブボタン ---
+# --- 右端フローティング展開タブボタン ---
 if not st.session_state.show_tree_drawer:
     with st.container(key="floating_tree_open_btn"):
         if st.button("◀ 🕸️ ツリー表示", help="エージェント＆ナレッジのツリーグラフを右側に表示します"):
             st.session_state.show_tree_drawer = True
             st.rerun()
 
-# --- チャット入力欄（画面下部に固定） ---
 submission = st.chat_input(
-    "質問や依頼を入力（左のクリップから Excel / CSV / PDF / TXT / 画像を添付できます）",
+    "質問や依頼を入力（左の「＋」から全形式ファイルを添付し「最適なナレッジに取り込んで」と指示も可能）",
     accept_file="multiple",
-    file_type=["xlsx", "xlsm", "csv", "txt", "pdf", "md", "png", "jpg", "jpeg", "webp"],
 )
 
 current_id = st.session_state.current_session_id
+ensure_adk_session(current_id)
 current_sess = st.session_state.sessions[current_id]
 current_sess.setdefault("invocations", [])
 
-# --- メインレイアウト：普段は1カラム全幅、ツリー表示ON時のみ左右2カラムに分割 ---
 if st.session_state.show_tree_drawer:
     chat_col, tree_col = st.columns([5.5, 4.5], gap="medium")
 else:
@@ -798,11 +1084,10 @@ else:
 with chat_col:
     st.header("💁 社内総合AIエージェント（総合受付）")
     st.caption(
-        "質問や業務依頼を入力すると、総合受付が自動的に専門エージェントへ振り分けて回答します。"
-        "チャット欄左の「📎（＋）」から Excel・CSV・PDF・テキスト・画像ファイルを添付して質問することも可能です。"
+        "左の「＋」からあらゆる形式のファイルを添付できます。"
+        "入れる場所に迷う場合は **「このファイルはどこに入れるのが最適か判断して、そのナレッジに取り込んで」** と入力してください。"
     )
 
-    # これまでの会話ログを描画
     for msg in current_sess["messages"]:
         with st.chat_message(msg["role"]):
             if msg.get("files"):
@@ -815,11 +1100,13 @@ with chat_col:
                         st.markdown(step)
             st.markdown(msg["content"])
 
-    # 新規メッセージ送信時の処理
     if submission:
         user_text = submission.text.strip()
         uploaded_files = submission.files or []
         display_text = user_text if user_text else "添付したファイルの内容を確認して要約してください。"
+
+        if uploaded_files:
+            save_staged_uploads(uploaded_files)
 
         if current_sess["title"] == "新しいチャット":
             title_src = user_text or (uploaded_files[0].name if uploaded_files else "新しいチャット")
@@ -829,8 +1116,22 @@ with chat_col:
         image_previews = [
             f.getvalue()
             for f in uploaded_files
-            if Path(f.name).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+            if Path(f.name).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
         ]
+
+        # ★ 前日などディスクから復元した履歴で続きを話す場合、過去文脈をAIへ自動引き継ぎ
+        prior_context_prefix = ""
+        if current_sess.get("needs_context_hydration") and current_sess["messages"]:
+            recent_logs = current_sess["messages"][-10:]
+            transcript = "\n".join(
+                f"{'ユーザー' if m['role'] == 'user' else 'AI'}: {m['content'][:800]}"
+                for m in recent_logs
+            )
+            prior_context_prefix = (
+                f"【※前回までの会話履歴（引き継ぎコンテキスト）】\n{transcript}\n"
+                f"---\n【今回のユーザーからの発言】\n"
+            )
+            current_sess["needs_context_hydration"] = False
 
         current_sess["messages"].append(
             {
@@ -855,17 +1156,19 @@ with chat_col:
             except Exception as e:
                 message_parts.append(types.Part(text=f"【添付ファイル読込エラー ({uf.name}): {e}】"))
 
-        if file_names:
-            file_list_note = "（添付ファイル名: " + ", ".join(file_names) + "）\n"
-            message_parts.append(types.Part(text=file_list_note + display_text))
-        else:
-            message_parts.append(types.Part(text=display_text))
+        file_note = (
+            "（今回チャットに添付されたファイル名: "
+            + ", ".join(file_names)
+            + " ※ナレッジへ原本保存を求められた場合は `import_uploaded_files` を使用可能）\n"
+            if file_names
+            else ""
+        )
+        message_parts.append(types.Part(text=prior_context_prefix + file_note + display_text))
 
         with st.chat_message("assistant"):
             steps_log = []
             final_chunks = []
 
-            # ★ ツリーグラフハイライト用の実行トレース記録
             root_name = agent_module.root_agent.name
             sub_names = {sa.name for sa in getattr(agent_module.root_agent, "sub_agents", [])}
             active_nodes = {f"agent:{root_name}"}
@@ -882,7 +1185,6 @@ with chat_col:
                     author = getattr(event, "author", "agent")
                     if author and author != "user":
                         active_nodes.add(f"agent:{author}")
-                        # サブエージェントが直接応答した場合も総合受付からの経路を緑で結ぶ
                         if author in sub_names:
                             active_edges.add((f"agent:{root_name}", f"agent:{author}"))
 
@@ -907,22 +1209,22 @@ with chat_col:
                                         {"agent": author, "tool": fc.name, "args": fc_args}
                                     )
 
-                                    # ナレッジ検索・保存・新規作成時は該当ナレッジ箱も緑に点灯
                                     folder_arg = fc_args.get("knowledge_folder") or fc_args.get(
                                         "folder_name"
                                     )
-                                    if folder_arg and fc.name in (
+                                    if folder_arg == "shared_local_files" or fc.name == "read_local_files":
+                                        sh_node = "know:__shared_local__"
+                                        active_nodes.add(sh_node)
+                                        active_edges.add((t_node, sh_node))
+                                    elif folder_arg and fc.name in (
                                         "search_knowledge",
                                         "save_to_knowledge",
+                                        "import_uploaded_files",
                                         "register_or_update_sub_agent",
                                     ):
                                         k_node = f"know:{folder_arg}"
                                         active_nodes.add(k_node)
                                         active_edges.add((t_node, k_node))
-                                    elif fc.name == "read_local_files":
-                                        sh_node = "know:__shared_local__"
-                                        active_nodes.add(sh_node)
-                                        active_edges.add((t_node, sh_node))
 
                                     steps_log.append(
                                         f"🔧 **{author}** がツール `{fc.name}` を実行"
@@ -934,7 +1236,7 @@ with chat_col:
                             final_chunks.append("\n".join(texts))
                             steps_log.append(f"✅ **{author}** が回答を作成完了")
 
-            with st.spinner("添付ファイルの解析・担当エージェントでの調査を行っています..."):
+            with st.spinner("添付ファイルの解析・最適な担当エージェントでの処理を行っています..."):
                 try:
                     st.session_state.event_loop.run_until_complete(_run_turn())
                     answer_text = (
@@ -953,7 +1255,6 @@ with chat_col:
                 {"role": "assistant", "content": answer_text, "steps": steps_log}
             )
 
-            # Invocation履歴に今回の実行ルートを保存し、セレクタを最新ターンへ合わせる
             inv_num = len(current_sess["invocations"]) + 1
             short_prompt = display_text.replace("\n", " ")[:18] + (
                 "…" if len(display_text) > 18 else ""
@@ -969,7 +1270,9 @@ with chat_col:
             )
             st.session_state[f"inv_select_{current_id}"] = inv_label
 
-            # エージェントの追加・削除・統合が行われた場合は組織図を即時更新
+            # ★ ログイン中の社員であれば、毎回のやり取り完了時に自動保存！
+            save_current_user_history()
+
             if any(
                 kw in s
                 for s in steps_log
@@ -977,6 +1280,8 @@ with chat_col:
                     "register_or_update_sub_agent",
                     "delete_sub_agent",
                     "merge_sub_agents",
+                    "import_uploaded_files",
+                    "save_to_knowledge",
                 )
             ):
                 refresh_agents_and_runner()
@@ -987,7 +1292,6 @@ with chat_col:
 if tree_col is not None:
     with tree_col:
         with st.container(key="right_tree_drawer"):
-            # 上部ヘッダー（タイトル・拡大モーダルボタン・右へ隠すボタン）
             h_col1, h_col2, h_col3 = st.columns([5.2, 2.2, 2.2])
             h_col1.markdown("##### 🕸️ 実行＆ナレッジ ツリー")
 
