@@ -18,7 +18,7 @@ CONFIG_DIR = BASE_DIR / "sub_agents_config"
 ARCHIVE_DIR = CONFIG_DIR / "_archive"
 KNOWLEDGE_DIR = BASE_DIR / "knowledge"
 COMMON_RULES_PATH = BASE_DIR / "common_rules.md"
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
 DEFAULT_COMMON_RULES = """# 全エージェント共通：回答フォーマット・書式ルール
 1. **タイトル（大見出し）**: 回答の冒頭には `# タイトル`（シャープ1つ）を記載してください。

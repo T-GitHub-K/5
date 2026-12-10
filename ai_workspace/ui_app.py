@@ -1112,6 +1112,15 @@ else:
 # ================= 左（メイン）：チャットエリア =================
 with chat_col:
     st.header("💁 社内総合AIエージェント（総合受付）")
+    
+    # ★ ここを追加：タイトルのすぐ下に小さく控えめなグレー文字で現在稼働中のモデル名を表示
+    st.markdown(
+        f'<div style="font-size: 0.75rem; color: rgba(128, 134, 139, 0.88); '
+        f'margin-top: -14px; margin-bottom: 8px; letter-spacing: 0.03em;">'
+        f'Model: {agent_module.MODEL_NAME}</div>',
+        unsafe_allow_html=True,
+    )
+    
     st.caption(
         "左の「＋」からあらゆる形式のファイルを添付できます。"
         "入れる場所に迷う場合は **「このファイルはどこに入れるのが最適か判断して、そのナレッジに取り込んで」** と入力してください。"

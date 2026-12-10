@@ -22,7 +22,7 @@ from google.genai import types
 
 BASE_DIR = Path(__file__).parent
 STAGING_DIR = BASE_DIR / "_staging_uploads"
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 
