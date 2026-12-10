@@ -1,4 +1,4 @@
-# ui_app.py（ゲスト併用・社員別暗証番号つき履歴保存・全形式添付・WordマニュアルDL・右ツリー対応）
+# ui_app.py（社員別自動履歴保存［修正版］・全形式添付・WordマニュアルDL・右ツリー対応）
 import asyncio
 import base64
 import hashlib
@@ -100,7 +100,6 @@ st.markdown(
 # 社員別チャット履歴の暗号化認証＆ディスク保存・読込ヘルパー
 # =====================================================================
 def _normalize_user_key(raw_name: str) -> str:
-    """社員名・IDを安全なファイル名キーに正規化する（英字は小文字統一）"""
     cleaned = re.sub(r'[\\/:*?"<>|.\s]+', "_", raw_name.strip())
     return cleaned.lower().strip("_")
 
@@ -111,7 +110,6 @@ def _get_user_history_path(user_key: str) -> Path:
 
 
 def _hash_pin(pin: str, salt_hex: str) -> str:
-    """暗証番号をPBKDF2-HMAC-SHA256で安全にハッシュ化する（平文保存しない）"""
     dk = hashlib.pbkdf2_hmac(
         "sha256",
         pin.encode("utf-8"),
@@ -121,36 +119,38 @@ def _hash_pin(pin: str, salt_hex: str) -> str:
     return dk.hex()
 
 
+def _to_json_safe(obj):
+    """特殊なオブジェクトが含まれていても確実にJSON変換可能な基本型へ正規化する"""
+    return json.loads(json.dumps(obj, ensure_ascii=False, default=str))
+
+
 def _serialize_sessions(sessions: dict) -> dict:
-    """メモリ上のセッション辞書をJSON保存可能な形式に変換する"""
     out = {}
     for sid, sdata in sessions.items():
         clean_msgs = []
         for m in sdata.get("messages", []):
-            # 画像プレビューは500KB以下のものだけBase64化して保存（容量肥大化防止）
             b64_imgs = []
             for img_bytes in m.get("images", []) or []:
                 if isinstance(img_bytes, (bytes, bytearray)) and len(img_bytes) <= 500 * 1024:
                     b64_imgs.append(base64.b64encode(img_bytes).decode("ascii"))
             clean_msgs.append(
                 {
-                    "role": m.get("role", "user"),
-                    "content": m.get("content", ""),
-                    "files": m.get("files", []),
+                    "role": str(m.get("role", "user")),
+                    "content": str(m.get("content", "")),
+                    "files": [str(fn) for fn in (m.get("files") or [])],
                     "images_b64": b64_imgs,
-                    "steps": m.get("steps", []),
+                    "steps": [str(st_item) for st_item in (m.get("steps") or [])],
                 }
             )
         out[sid] = {
-            "title": sdata.get("title", "新しいチャット"),
+            "title": str(sdata.get("title", "新しいチャット")),
             "messages": clean_msgs,
-            "invocations": sdata.get("invocations", []),
+            "invocations": _to_json_safe(sdata.get("invocations", [])),
         }
     return out
 
 
 def _deserialize_sessions(raw_sessions: dict) -> dict:
-    """JSONから読み込んだセッション辞書を画面表示用に戻す"""
     out = {}
     for sid, sdata in (raw_sessions or {}).items():
         restored_msgs = []
@@ -174,14 +174,12 @@ def _deserialize_sessions(raw_sessions: dict) -> dict:
             "title": sdata.get("title", "新しいチャット"),
             "messages": restored_msgs,
             "invocations": sdata.get("invocations", []),
-            # ディスクから復元した目印（続きを話す際に過去文脈をAIへ自動引き継ぎするため）
             "needs_context_hydration": bool(restored_msgs),
         }
     return out
 
 
 def authenticate_or_register_user(raw_name: str, pin: str) -> tuple[bool, str, dict | None]:
-    """社員名＋暗証番号で認証または初回登録を行い、保存済みセッションを返す"""
     user_key = _normalize_user_key(raw_name)
     if not user_key:
         return False, "お名前（または社員ID）を入力してください。", None
@@ -190,7 +188,6 @@ def authenticate_or_register_user(raw_name: str, pin: str) -> tuple[bool, str, d
 
     fpath = _get_user_history_path(user_key)
     if not fpath.exists():
-        # 初回利用：暗証番号をハッシュ化して新規プロファイル作成
         salt_hex = secrets.token_hex(16)
         new_record = {
             "display_name": raw_name.strip(),
@@ -200,10 +197,12 @@ def authenticate_or_register_user(raw_name: str, pin: str) -> tuple[bool, str, d
             "current_session_id": None,
             "sessions": {},
         }
-        fpath.write_text(json.dumps(new_record, ensure_ascii=False, indent=2), encoding="utf-8")
-        return True, f"✨ '{raw_name.strip()}' さんを新規登録しました！今後の履歴は自動保存されます。", new_record
+        fpath.write_text(
+            json.dumps(new_record, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        return True, f"✨ '{raw_name.strip()}' さんを新規登録しました！今後の会話は全自動で保存されます。", new_record
 
-    # 2回目以降：暗証番号の照合
     try:
         record = json.loads(fpath.read_text(encoding="utf-8"))
     except Exception as e:
@@ -214,10 +213,12 @@ def authenticate_or_register_user(raw_name: str, pin: str) -> tuple[bool, str, d
     saved_hash = auth_info.get("pin_hash")
 
     if not salt_hex or not saved_hash:
-        # 管理者がauth欄をリセットした場合の再設定対応
         new_salt = secrets.token_hex(16)
         record["auth"] = {"salt": new_salt, "pin_hash": _hash_pin(pin, new_salt)}
-        fpath.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        fpath.write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
         return True, f"🔑 '{record.get('display_name', raw_name)}' さんの暗証番号を再設定しました！", record
 
     if not secrets.compare_digest(_hash_pin(pin, salt_hex), saved_hash):
@@ -227,25 +228,37 @@ def authenticate_or_register_user(raw_name: str, pin: str) -> tuple[bool, str, d
 
 
 def save_current_user_history():
-    """ログイン中の社員がいる場合のみ、現在の全チャット履歴をディスクへ自動保存する"""
+    """ログイン中の社員がいる場合、現在の全チャット履歴を確実にディスクへ書き込む"""
     user_key = st.session_state.get("logged_user_key")
     if not user_key:
-        return  # ゲストモード時は一切ディスクに保存しない
-    fpath = _get_user_history_path(user_key)
-    if not fpath.exists():
         return
+    fpath = _get_user_history_path(user_key)
     try:
-        record = json.loads(fpath.read_text(encoding="utf-8"))
+        if fpath.exists():
+            record = json.loads(fpath.read_text(encoding="utf-8"))
+        else:
+            record = {
+                "display_name": st.session_state.get("logged_display_name", user_key),
+                "user_key": user_key,
+                "auth": st.session_state.get("logged_auth_backup", {}),
+            }
+
         record["updated_at"] = datetime.now().isoformat(timespec="seconds")
         record["current_session_id"] = st.session_state.get("current_session_id")
         record["sessions"] = _serialize_sessions(st.session_state.get("sessions", {}))
-        fpath.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+
+        fpath.write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        st.session_state.last_saved_at = datetime.now().strftime("%H:%M:%S")
+        st.session_state.last_save_error = None
+    except Exception as e:
+        st.session_state.last_save_error = str(e)
 
 
 # =====================================================================
-# ランナー＆セッション初期化（デフォルト＝ゲスト一時モード）
+# ランナー＆セッション初期化
 # =====================================================================
 if "event_loop" not in st.session_state:
     st.session_state.event_loop = asyncio.new_event_loop()
@@ -254,9 +267,15 @@ if "user_id" not in st.session_state:
     st.session_state.user_id = f"guest_{uuid.uuid4().hex[:8]}"
 
 if "logged_user_key" not in st.session_state:
-    st.session_state.logged_user_key = None  # None = ゲスト利用中
+    st.session_state.logged_user_key = None
 if "logged_display_name" not in st.session_state:
     st.session_state.logged_display_name = None
+if "logged_auth_backup" not in st.session_state:
+    st.session_state.logged_auth_backup = {}
+if "last_saved_at" not in st.session_state:
+    st.session_state.last_saved_at = None
+if "last_save_error" not in st.session_state:
+    st.session_state.last_save_error = None
 
 if "created_adk_sessions" not in st.session_state:
     st.session_state.created_adk_sessions = set()
@@ -282,7 +301,6 @@ refresh_agents_and_runner()
 
 
 def ensure_adk_session(session_id: str):
-    """ADKのメモリランナー内に指定セッションIDが存在することを保証する"""
     pair = (st.session_state.user_id, session_id)
     if pair not in st.session_state.created_adk_sessions:
         st.session_state.event_loop.run_until_complete(
@@ -397,7 +415,7 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
         k_folder = cfg.get("knowledge_folder", "")
         nodes.append(
             {
-                "id": sa.id if hasattr(sa, "id") else sa_id,
+                "id": sa_id,
                 "label": sa.name,
                 "kind": "agent",
                 "layer": 1,
@@ -412,7 +430,6 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
                 "files": [],
             }
         )
-        nodes[-1]["id"] = sa_id
         edge_key = f"{root_id}->{sa_id}"
         edges.append(
             {"source": root_id, "target": sa_id, "active": edge_key in active_edge_set}
@@ -446,7 +463,7 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
     for t_idx, (t_name, t_info) in enumerate(sorted_tools):
         t_id = f"tool:{t_name}"
         called_here = [
-            f"・{c['agent']} が実行: args={json.dumps(c['args'], ensure_ascii=False)}"
+            f"・{c['agent']} が実行: args={json.dumps(c['args'], ensure_ascii=False, default=str)}"
             for c in tool_call_logs
             if c["tool"] == t_name
         ]
@@ -552,7 +569,7 @@ def build_tree_graph_data(invocation: dict | None, include_knowledge: bool = Tru
 
 
 def render_interactive_tree_svg(graph_data: dict, height_px: int = 540):
-    safe_json = json.dumps(graph_data, ensure_ascii=False).replace("</", "<\\/")
+    safe_json = json.dumps(graph_data, ensure_ascii=False, default=str).replace("</", "<\\/")
 
     html_code = f"""
     <!DOCTYPE html>
@@ -901,18 +918,25 @@ def convert_uploaded_file_to_part(uploaded_file) -> types.Part:
 
 
 # =====================================================================
-# 左サイドバー（社員別ログイン／ゲスト表示・履歴管理・マニュアルDL）
+# 左サイドバー（社員別ログイン・自動保存インジケーター・履歴管理）
 # =====================================================================
 with st.sidebar:
     st.title("🏢 総合AIメニュー")
 
-    # --- 👤 利用者ステータス ＆ 社員別ログイン（名前＋暗証番号、URLに番号は絶対に出さない） ---
     if st.session_state.logged_user_key:
         st.success(f"🟢 **{st.session_state.logged_display_name}** さん（自動保存ON）")
+        saved_count = sum(1 for s in st.session_state.sessions.values() if s.get("messages"))
+        if st.session_state.last_save_error:
+            st.error(f"保存エラー: {st.session_state.last_save_error}")
+        elif st.session_state.last_saved_at:
+            st.caption(f"💾 自動保存済み: {st.session_state.last_saved_at}（保存履歴 {saved_count} 件）")
+
         if st.button("🚪 ログアウト（ゲストへ戻る）", use_container_width=True):
             save_current_user_history()
             st.session_state.logged_user_key = None
             st.session_state.logged_display_name = None
+            st.session_state.logged_auth_backup = {}
+            st.session_state.last_saved_at = None
             st.session_state.user_id = f"guest_{uuid.uuid4().hex[:8]}"
             fresh_id = create_new_chat_session()
             st.session_state.sessions = {
@@ -925,7 +949,7 @@ with st.sidebar:
         st.info("👤 **ゲスト利用中**（一時利用・保存なし）")
         url_prefill_name = st.query_params.get("user", "")
         with st.expander("🔐 社員ログイン（履歴の保存・引継ぎ）", expanded=bool(url_prefill_name)):
-            st.caption("初回は任意の暗証番号を決めて入力すると自動登録されます（※番号はURLに出ません）。")
+            st.caption("名前と暗証番号を入れて下のボタンを押すと、以降の会話はすべて自動保存されます。")
             with st.form("employee_login_form", clear_on_submit=False):
                 inp_name = st.text_input("お名前 / 社員ID", value=url_prefill_name, placeholder="例: kawamura")
                 inp_pin = st.text_input("暗証番号（任意の数字等）", type="password", placeholder="例: 1234")
@@ -937,7 +961,6 @@ with st.sidebar:
                 if not ok:
                     st.error(msg)
                 else:
-                    # ゲスト中にすでに会話していたチャットがあれば、消さずに自分の履歴へ合流させる
                     guest_non_empty = {
                         sid: sdata
                         for sid, sdata in st.session_state.sessions.items()
@@ -946,6 +969,7 @@ with st.sidebar:
 
                     st.session_state.logged_user_key = record["user_key"]
                     st.session_state.logged_display_name = record["display_name"]
+                    st.session_state.logged_auth_backup = record.get("auth", {})
                     st.session_state.user_id = f"emp_{record['user_key']}"
 
                     restored = _deserialize_sessions(record.get("sessions", {}))
@@ -972,7 +996,6 @@ with st.sidebar:
                     st.session_state.current_session_id = target_sid
                     save_current_user_history()
 
-                    # URLには暗証番号を絶対に出さない（チェックON時のみ名前だけセット）
                     st.query_params.clear()
                     if keep_name_in_url:
                         st.query_params["user"] = record["display_name"]
@@ -1016,8 +1039,14 @@ with st.sidebar:
     for sid, sdata in list(st.session_state.sessions.items())[::-1]:
         is_current = sid == st.session_state.current_session_id
         prefix = "🟢 " if is_current else "⚪ "
+        msg_cnt = len(sdata.get("messages", []))
+        cnt_suffix = f" ({msg_cnt})" if msg_cnt > 0 else ""
         c_sel, c_del = st.columns([5, 1])
-        if c_sel.button(f"{prefix}{sdata['title']}", key=f"sess_{sid}", use_container_width=True):
+        if c_sel.button(
+            f"{prefix}{sdata['title']}{cnt_suffix}",
+            key=f"sess_{sid}",
+            use_container_width=True,
+        ):
             ensure_adk_session(sid)
             st.session_state.current_session_id = sid
             save_current_user_history()
@@ -1119,7 +1148,6 @@ with chat_col:
             if Path(f.name).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
         ]
 
-        # ★ 前日などディスクから復元した履歴で続きを話す場合、過去文脈をAIへ自動引き継ぎ
         prior_context_prefix = ""
         if current_sess.get("needs_context_hydration") and current_sess["messages"]:
             recent_logs = current_sess["messages"][-10:]
@@ -1141,6 +1169,8 @@ with chat_col:
                 "images": image_previews,
             }
         )
+        # ユーザー発言時点でも先に一度ディスクへ保存
+        save_current_user_history()
 
         with st.chat_message("user"):
             if file_names:
@@ -1192,7 +1222,7 @@ with chat_col:
                         for part in event.content.parts:
                             fc = getattr(part, "function_call", None)
                             if fc:
-                                fc_args = dict(fc.args or {})
+                                fc_args = _to_json_safe(dict(fc.args or {}))
                                 if fc.name == "transfer_to_agent":
                                     target = fc_args.get("agent_name", "")
                                     if target:
@@ -1245,12 +1275,6 @@ with chat_col:
                 except Exception as e:
                     answer_text = f"⚠️ エラーが発生しました: `{e}`\n\n左メニューの「➕ 新しいチャットを始める」から再度お試しください。"
 
-            if steps_log:
-                with st.expander("🔍 振り分け・実行ログを見る", expanded=False):
-                    for s in steps_log:
-                        st.markdown(s)
-
-            st.markdown(answer_text)
             current_sess["messages"].append(
                 {"role": "assistant", "content": answer_text, "steps": steps_log}
             )
@@ -1270,7 +1294,7 @@ with chat_col:
             )
             st.session_state[f"inv_select_{current_id}"] = inv_label
 
-            # ★ ログイン中の社員であれば、毎回のやり取り完了時に自動保存！
+            # ★ 回答完了時に確実に自動保存！
             save_current_user_history()
 
             if any(
@@ -1285,7 +1309,9 @@ with chat_col:
                 )
             ):
                 refresh_agents_and_runner()
-                st.rerun()
+
+            # ★ 左メニューの履歴タイトル・件数・保存時刻を即座に最新化する
+            st.rerun()
 
 
 # ================= 右（ドロワー展開時のみ）：ツリーグラフパネル =================
