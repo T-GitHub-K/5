@@ -291,8 +291,7 @@ def refresh_agents_and_runner(rebuild_runner: bool = False):
     agent_module._sync_root_sub_agents()
     if rebuild_runner or "runner" not in st.session_state:
         st.session_state.runner = InMemoryRunner(
-            agent=agent_module.root_agent,
-            app_name="company_agent",
+            app=agent_module.app,
         )
         st.session_state.created_adk_sessions = set()
 
@@ -1120,7 +1119,7 @@ with chat_col:
         f'Model: {agent_module.MODEL_NAME}</div>',
         unsafe_allow_html=True,
     )
-    
+
     st.caption(
         "左の「＋」からあらゆる形式のファイルを添付できます。"
         "入れる場所に迷う場合は **「このファイルはどこに入れるのが最適か判断して、そのナレッジに取り込んで」** と入力してください。"

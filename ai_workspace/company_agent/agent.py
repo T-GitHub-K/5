@@ -4,6 +4,9 @@ import shutil
 from pathlib import Path
 import yaml
 from google.adk.agents import Agent
+# ▼ この2行を追加
+from google.adk.apps import App
+from google.adk.agents.context_cache_config import ContextCacheConfig
 from .tools import (
     search_knowledge,
     save_to_knowledge,
@@ -286,4 +289,15 @@ root_agent = Agent(
     description="ユーザーからのあらゆる質問・依頼・添付ファイルの最適格納先判断を受け付ける総合AIエージェント。",
     instruction=_build_root_instruction(),
     sub_agents=[*loaded_sub_agents, agent_creator],
+)
+
+# （既存の root_agent = Agent(...) のすぐ下に追記）
+app = App(
+    name="company_agent",
+    root_agent=root_agent,
+    context_cache_config=ContextCacheConfig(
+        min_tokens=4096,     # 4,096トークン以上の大きな会話・資料添付時に自動でキャッシュ化
+        ttl_seconds=1800,    # キャッシュの保持時間：30分（1800秒）
+        cache_intervals=10,  # 最大10回の呼び出しごとにキャッシュを自動更新
+    ),
 )
