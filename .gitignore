@@ -54,11 +54,6 @@ dist/
 !**/.ai_text_cache/**/
 !**/.ai_text_cache/**/.gitkeep
 
-**/sub_agents_config/_archive/**
-!**/sub_agents_config/_archive/
-!**/sub_agents_config/_archive/**/
-!**/sub_agents_config/_archive/**/.gitkeep
-
 
 # 3. 今後の外部連携用 認証トークン類（Gmail / Drive / Slack等）
 credentials.json
