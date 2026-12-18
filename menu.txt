@@ -1,0 +1,15 @@
+#ai_workspace
+社内総合AIエージェント
+ui_app.py
+
+#AI2
+タクシー事業者向け労働管理セルフ診断
+
+#AIaiag
+タクシー事業者向け経営・労務AI診断
+
+#otas
+日報ナレッジ検索
+Excel：otas2026分析シート (version 1).xlsx
+
+
