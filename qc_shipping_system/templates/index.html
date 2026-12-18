@@ -1,20 +1,25 @@
+{%- macro logo_box(cls="") -%}
+<div class="logo {{ cls }}{% if logo_ver %} has-img{% endif %}" data-letter="{{ brand[0] }}">{% if logo_ver %}<img src="/logo?v={{ logo_ver }}" alt="{{ company }}">{% else %}{{ brand[0] }}{% endif %}</div>
+{%- endmacro -%}
 <!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <title>品質管理出荷チェックシステム</title>
+<link id="favicon" rel="icon" href="{% if logo_ver %}/logo?v={{ logo_ver }}{% else %}data:,{% endif %}">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-<body>
+<body data-logo-ver="{{ logo_ver }}">
 <nav>
-  <div class="brand"><div class="logo">{{ brand[0] }}</div><b>{{ brand }}<small>{{ company }}</small></b></div>
+  <div class="brand">{{ logo_box() }}<b>{{ brand }}<small>{{ company }}</small></b></div>
   <div id="menu"></div>
 </nav>
 <main>
   <header>
     <input id="q" placeholder="案件・タスクを検索" oninput="render()">
     <span class="sp"></span>
+    <span id="live" class="on" title="自動更新中"><i></i>自動更新</span>
     <button id="theme" class="s" onclick="toggleTheme()" title="表示モード切替">🌓</button>
     <button id="bell" onclick="toggleN()">🔔<i id="bellN">0</i></button>
     <button id="usr" class="s" onclick="openMe()"></button>
@@ -27,7 +32,7 @@
 <!-- ログイン画面 -->
 <div id="login">
   <form class="lbox" onsubmit="doLogin(event)">
-    <div class="logo big">{{ brand[0] }}</div>
+    {{ logo_box("big") }}
     <h2>品質管理出荷チェックシステム</h2>
     <p class="mu">{{ company }}</p>
     <label>ログインID</label><input id="lid" autocomplete="username" autofocus>

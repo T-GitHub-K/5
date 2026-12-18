@@ -3,4 +3,5 @@ Flask>=3.0,<4.0          # Webフレームワーク（Werkzeug / Jinja2 を含�
 openpyxl>=3.1            # チェックシートの Excel 出力
 python-dotenv>=1.0       # .env ファイルによる設定読み込み
 waitress>=3.0            # 社内LAN公開用 WSGI サーバ（serve.py）
+reportlab>=4.0           # 出荷許可書の PDF 作成
 # sqlite3 / smtplib / email は Python 標準ライブラリ（追加インストール不要）

@@ -4,3 +4,7 @@ __pycache__/
 .pytest_cache/
 instance/
 .env
+
+backups/
+logs/
+instance_before_restore_*/
