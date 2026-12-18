@@ -70,6 +70,27 @@ def build(c, kind: str, names: list[str], sender: str) -> tuple[str, str]:
     return subject, "\n".join(lines)
 
 
+MAILTO_LIMIT = 1900   # Outlook 等は長い mailto を受け付けないため、URL全体をこの文字数以内にする
+
+
+def make_mailto(addrs: list[str], subject: str, body: str) -> str:
+    """メールソフト起動用の mailto URL。長すぎる場合は補足行を省き、長い行を短くする。"""
+    head = f"mailto:{','.join(addrs)}?subject={quote(subject)}&body="
+    fits = lambda t: len(head) + len(quote(t)) <= MAILTO_LIMIT  # noqa: E731
+    if fits(body):
+        return head + quote(body)
+    # ① 補足的な行を省く
+    skip = ("見込み金額", "担当営業", "担当システム", "品質サポート担当", "検品回数", "バージョン", "送信者")
+    lines = [ln for ln in body.split("\n") if not ln.startswith(skip)]
+    # ② それでも長ければ、一番長い行（不具合内容など）を短くする
+    while not fits("\n".join(lines)):
+        i = max(range(len(lines)), key=lambda k: len(lines[k]))
+        if len(lines[i]) <= 20:
+            break
+        lines[i] = lines[i][: max(20, len(lines[i]) - 20)].rstrip("…") + "…（続きはシステムで確認）"
+    return head + quote("\n".join(lines))
+
+
 def notify(con, c, kind: str, sender: str, attachments=None, auto: bool = False) -> dict:
     """通知履歴へ記録し、SMTP 設定済みならバックグラウンドで送信する。con の commit は呼び出し側で行う。"""
     names, addrs = recipients(con, c, kind)
@@ -87,8 +108,9 @@ def notify(con, c, kind: str, sender: str, attachments=None, auto: bool = False)
          sender, now())).lastrowid
     if send:
         threading.Thread(target=_send, args=(nid, addrs, subject, body, attachments), daemon=True).start()
-    mailto = f"mailto:{','.join(addrs)}?subject={quote(subject)}&body={quote(body)}"
-    return {"ok": send, "result": result, "mailto": mailto}
+    mailto = make_mailto(addrs, subject, body)
+    return {"ok": send, "result": result, "mailto": mailto, "kind": kind, "case_id": c["id"], "subject": subject,
+            "names": names, "addrs": addrs, "customer": c["customer"], "system": c["system"]}
 
 
 def _send(nid: int, addrs, subject, body, attachments):

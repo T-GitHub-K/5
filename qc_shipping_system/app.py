@@ -194,6 +194,8 @@ def notify(c_or_id, kind: str, auto: bool = True) -> dict | None:
     if kind == "出荷承認":
         att = [(f"出荷許可書_{c['customer']}_{c['system']}.pdf", make_pdf(c))]
     r = notifier.notify(db, c, kind, me(), att, auto=auto)
+    if not r["ok"]:                     # 送信されなかった通知は画面に返し、メールソフトで作成できるようにする
+        g.setdefault("mails", []).append(r)
     if kind == "差し戻し":
         mark(c["id"], "sendback_mail")
     if kind == "出荷承認":
@@ -377,7 +379,7 @@ def create_case():
     log(f"案件「{v['system']}」を検品依頼として登録しました。")
     notify(cid, "検品依頼")
     db.commit()
-    return jsonify(id=cid)
+    return jsonify(id=cid, mails=g.get("mails", []))
 
 
 @app.get("/api/cases/<int:cid>")
@@ -539,7 +541,7 @@ def change_status(cid):
     b = body()
     apply_transition(get_case(cid), b.get("status", ""), b.get("defect"))
     get_db().commit()
-    return jsonify(ok=True)
+    return jsonify(ok=True, mails=g.get("mails", []))
 
 
 @app.post("/api/cases/<int:cid>/approve")
@@ -565,7 +567,7 @@ def approve(cid):
     log(f"案件「{c['system']}」を出荷承認しました。")
     notify(cid, "出荷承認")
     db.commit()
-    return jsonify(ok=True)
+    return jsonify(ok=True, mails=g.get("mails", []))
 
 
 @app.post("/api/cases/<int:cid>/unapprove")
@@ -939,7 +941,7 @@ def notify_manual(cid):
     r = notify(c, kind, auto=False)
     log(f"案件「{c['system']}」の{kind}通知を作成しました。")
     get_db().commit()
-    return jsonify(r)
+    return jsonify(r | {"mails": g.get("mails", [])})
 
 
 # ---------------------------------------------------------------- 品質分析

@@ -311,7 +311,7 @@ function openNew() {
 async function add() {
   const v = readForm();
   if (!v.customer.trim() || !v.system.trim()) { $("#wn").textContent = "お客様名とシステム名を入力してください。"; return; }
-  try { const r = await api("/api/cases", {method: "POST", body: v, quiet: true}); dlgKind = ""; toast(`案件「${v.system}」を登録しました。プログラムメニューリストを登録・添付してください。`); await load(); det(r.id, "prog"); }
+  try { const r = await api("/api/cases", {method: "POST", body: v, quiet: true}); dlgKind = ""; toast(`案件「${v.system}」を登録しました。プログラムメニューリストを登録・添付してください。`); await load(); await det(r.id, "prog"); showMails(r.mails, r.id); }
   catch (x) { $("#wn").textContent = x.message; }
 }
 
@@ -325,8 +325,10 @@ async function act(id, to) {
     : to === "出荷承認待ち" ? "合格として上長へ承認を回付します。よろしいですか？"
       : from === "出荷承認待ち" ? "今回の判定を取り消して再検品しますか？" : null;
   if (msg && !confirm(msg)) return;
-  await api(`/api/cases/${id}/status`, {method: "POST", body: {status: to}});
+  const back = $("#dlg").open && dlgKind === "detail";
+  const r = await api(`/api/cases/${id}/status`, {method: "POST", body: {status: to}});
   await refresh(`「${c.system}」を「${to}」にしました。`);
+  showMails(r.mails, back ? id : 0);
 }
 async function openSendback(id) {
   const back = $("#dlg").open && dlgKind === "detail";
@@ -341,9 +343,11 @@ async function openSendback(id) {
 async function doSendback(id, back) {
   const d = $("#sbd").value.trim();
   if (!d) { $("#wn").textContent = "不具合内容を入力してください。"; return; }
-  try { await api(`/api/cases/${id}/status`, {method: "POST", body: {status: "差し戻し", defect: d}, quiet: true}); }
+  let r;
+  try { r = await api(`/api/cases/${id}/status`, {method: "POST", body: {status: "差し戻し", defect: d}, quiet: true}); }
   catch (x) { $("#wn").textContent = x.message; return; }
   if (back) { await load(); await det(id); toast("差し戻しました。"); } else { cl(); await refresh("差し戻しました。"); }
+  showMails(r.mails, back ? id : 0);
 }
 function openAp(id) {
   const c = C(id), back = $("#dlg").open && dlgKind === "detail";
@@ -356,10 +360,12 @@ function openAp(id) {
 async function ap(id, back) {
   const a = $("#an"), d = $("#ad"), m = [a, d].filter(x => !x.value.trim());
   if (m.length) { $("#wn").textContent = "承認者氏名と承認年月日を入力してください。"; m.forEach(x => { x.classList.remove("shake"); void x.offsetWidth; x.classList.add("shake"); }); return; }
-  try { await api(`/api/cases/${id}/approve`, {method: "POST", body: {name: a.value, date: d.value}, quiet: true}); }
+  let r;
+  try { r = await api(`/api/cases/${id}/approve`, {method: "POST", body: {name: a.value, date: d.value}, quiet: true}); }
   catch (x) { $("#wn").textContent = x.message; return; }
   if (back) { await load(); await det(id); } else { cl(); await refresh(); }
   toast(`「${C(id).system}」を出荷承認しました。`);
+  showMails(r.mails, back ? id : 0);
 }
 async function unap(id) { if (!confirm("出荷承認を取り消して「出荷承認待ち」に戻しますか？")) return; await api(`/api/cases/${id}/unapprove`, {method: "POST"}); await refresh(`「${C(id).system}」の承認を取り消しました。`); }
 
@@ -483,7 +489,22 @@ async function delTask(id) { await api(`/api/tasks/${id}`, {method: "DELETE"}); 
 async function notify(kind) {
   const r = await api(`/api/cases/${cur.case.id}/notify`, {method: "POST", body: {kind}});
   await refresh(`${kind}通知：${r.result}`);
-  if (!r.ok && confirm("メールソフト（Outlook等）で通知メールを作成しますか？" + (kind == "出荷承認" ? "\n※出荷許可書は「出荷許可書」画面からPDFを保存して添付してください。" : ""))) location.href = r.mailto;
+  showMails(r.mails, cur.case.id);
+}
+
+/* ---------- メールソフトでの通知作成（SMTP未設定時） ---------- */
+function showMails(mails, backId) {
+  if (!mails || !mails.length) return;
+  const permit = m => m.kind === "出荷承認";
+  openD(`<h3>✉ メール通知の作成</h3>
+<p class="small">メールサーバー（SMTP）が設定されていないため、通知メールは自動送信されていません。<br>下のボタンでメールソフト（Outlook など）を開き、内容を確認して送信してください。</p>
+${mails.map(m => `<div class="t mailc"><b>［${e(m.kind)}］${e(m.subject)}</b><br>
+<small>宛先：${e(m.names.join("、")) || "－"} ${m.addrs.length ? `&lt;${e(m.addrs.join(", "))}&gt;` : `<span class="red">（メールアドレス未登録のため、メールソフトで宛先を入力してください）</span>`}</small>
+<div class="a">${permit(m) ? `<a class="s btnlink" href="/api/cases/${m.case_id}/permit.pdf?dl=1">① 出荷許可書PDFを保存</a><a class="b btnlink" href="${e(m.mailto)}">② メールソフトで作成</a>`
+    : `<a class="b btnlink" href="${e(m.mailto)}">メールソフトで作成</a>`}</div></div>`).join("")}
+${mails.some(permit) ? `<p class="hint">出荷許可書は、①で保存したPDFをメールに添付してください（ブラウザーからメールソフトを開く方法では、ファイルを自動で添付できません）。</p>` : ""}
+<p class="small mu">送信した記録は、案件詳細の「メール通知」タブに残ります。メールソフトが開かない場合は、Windowsの「既定のアプリ」でメール（MAILTO）を開くアプリを確認してください。</p>
+<p class="right"><button class="s" onclick="${backId ? `det(${backId})` : "cl()"}">閉じる</button></p>`, false, "mail");
 }
 
 /* ---------- 出荷許可書 ---------- */

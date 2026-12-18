@@ -111,7 +111,10 @@ def test_full_flow_with_rounds_and_auto_checks(client):
     login(client, "kawamura")
     assert client.post(f"/api/cases/{cid}/approve", json={"name": "石川", "date": "2030-01-01"}).status_code == 400
     assert client.post(f"/api/cases/{cid}/approve", json={"name": "", "date": ""}).status_code == 400
-    assert client.post(f"/api/cases/{cid}/approve", json={"name": "河村", "date": "2030-01-01"}).status_code == 200
+    r = client.post(f"/api/cases/{cid}/approve", json={"name": "河村", "date": "2030-01-01"})
+    assert r.status_code == 200
+    mails = r.get_json()["mails"]   # SMTP未設定 → メールソフト作成用の情報が返る
+    assert mails and mails[0]["kind"] == "出荷承認" and mails[0]["mailto"].startswith("mailto:")
     r = client.get(f"/api/cases/{cid}/permit.pdf")
     assert r.status_code == 200 and r.data[:4] == b"%PDF"
     d = detail(client, cid)
@@ -306,3 +309,12 @@ def test_logo(client):
     assert client.get(f"/api/cases/{cid}/permit.pdf").data[:4] == b"%PDF"
     assert client.delete("/api/logo").status_code == 200
     assert client.get("/logo").status_code == 404
+
+
+def test_mailto_prompt_without_smtp():
+    """SMTP未設定時は、通知が送信できなかったメールを mailto 付きで返す。"""
+    import notifier
+    long = "あ" * 3000
+    url = notifier.make_mailto(["a@example.com"], "件名", "顧客：X\n" + long)
+    assert len(url) <= notifier.MAILTO_LIMIT
+    assert url.startswith("mailto:a@example.com?subject=")
