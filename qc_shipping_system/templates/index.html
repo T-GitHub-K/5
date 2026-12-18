@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>品質管理出荷チェックシステム</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+<nav>
+  <div class="brand"><div class="logo">{{ brand[0] }}</div><b>{{ brand }}<small>{{ company }}</small></b></div>
+  <div id="menu"></div>
+</nav>
+<main>
+  <header>
+    <input id="q" placeholder="案件・タスクを検索" oninput="render()">
+    <span class="sp"></span>
+    <button id="theme" class="s" onclick="toggleTheme()" title="表示モード切替">🌓</button>
+    <button id="bell" onclick="toggleN()">🔔<i id="bellN">0</i></button>
+    <button id="usr" class="s" onclick="openMe()"></button>
+    <button class="b" onclick="openNew()">＋ 新規作成</button>
+    <div id="nl"></div>
+  </header>
+  <div id="view"></div>
+</main>
+
+<!-- ログイン画面 -->
+<div id="login">
+  <form class="lbox" onsubmit="doLogin(event)">
+    <div class="logo big">{{ brand[0] }}</div>
+    <h2>品質管理出荷チェックシステム</h2>
+    <p class="mu">{{ company }}</p>
+    <label>ログインID</label><input id="lid" autocomplete="username" autofocus>
+    <label>パスワード</label><input id="lpw" type="password" autocomplete="current-password">
+    <div id="lwn" class="warn"></div>
+    <button class="b full">ログイン</button>
+    <p class="mu small">初期ユーザー：admin / kawamura / ishikawa など（初期パスワード：password）</p>
+  </form>
+</div>
+
+<dialog id="dlg"></dialog>
+<div id="ship"></div>
+<div id="toast">更新しました。</div>
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

@@ -70,3 +70,20 @@ Thumbs.db
 desktop.ini
 .DS_Store
 
+# --- 品質管理出荷チェックシステム ---
+# DB・添付ファイル・セッション秘密鍵（絶対に公開しない）
+
+instance/
+**/secret_key.txt
+uploads/
+
+# テスト
+.pytest_cache/
+
+# VSCodeは共有用の設定だけ残す（既存の「.vscode/」行は削除して置き換え）
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/extensions.json
+!.vscode/settings.json
+

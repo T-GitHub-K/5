@@ -1,0 +1,6 @@
+# 品質管理出荷チェックシステム 実行に必要なモジュール
+Flask>=3.0,<4.0          # Webフレームワーク（Werkzeug / Jinja2 を含む）
+openpyxl>=3.1            # チェックシートの Excel 出力
+python-dotenv>=1.0       # .env ファイルによる設定読み込み
+waitress>=3.0            # 社内LAN公開用 WSGI サーバ（serve.py）
+# sqlite3 / smtplib / email は Python 標準ライブラリ（追加インストール不要）
