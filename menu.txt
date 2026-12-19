@@ -12,4 +12,9 @@ ui_app.py
 日報ナレッジ検索
 Excel：otas2026分析シート (version 1).xlsx
 
+#qc_shipping_system
+品質管理出荷システム
+
+run_server.bat 
+
 
