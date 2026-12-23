@@ -129,6 +129,19 @@ def test_full_flow_with_rounds_and_auto_checks(client):
     # 品質分析
     a = client.get("/api/analytics").get_json()
     assert a["summary"]["rounds"] >= 2 and a["ng_items"]
+    login(client, "admin")
+    assert client.delete(f"/api/cases/{cid}").status_code == 200
+    assert client.get(f"/api/cases/{cid}").status_code == 404
+    logs = client.get("/api/bootstrap").get_json()["log"]
+    assert any(x["message"] == "案件「テストシステム」を削除しました。" for x in logs)
+
+
+def test_only_approved_cases_can_be_deleted(client):
+    cid = new_case(client)
+    login(client, "admin")
+    r = client.delete(f"/api/cases/{cid}")
+    assert r.status_code == 400
+    assert client.get(f"/api/cases/{cid}").status_code == 200
 
 
 def test_independence(client):

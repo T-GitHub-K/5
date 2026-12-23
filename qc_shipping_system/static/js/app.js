@@ -295,6 +295,7 @@ ${i("inspector", "品質サポート担当（複数の場合は「、」区切�
 <div><label>優先度</label><select id="f_priority" ${dis("priority")}>${["高", "中", "低"].map(p => `<option ${p == (c.priority || "中") ? "selected" : ""}>${p}</option>`).join("")}</select></div>
 <div><label>対象ソフト種別</label><select id="f_soft_type" ${dis("soft_type")}>${D.soft_types.map(p => `<option ${p == (c.soft_type || D.soft_types[0]) ? "selected" : ""}>${p}</option>`).join("")}</select></div>
 ${i("order_date", "受注日", c.order_date ?? today, "date")}${i("due_date", "出荷予定日", c.due_date ?? iso(30), "date")}
+${c.id ? `<div><label>承認者</label><input value="${e(c.approver || "－")}" readonly></div>` : ""}
 ${i("version", "バージョン・ビルド日時", c.version)}
 <div class="full"><label>特記事項（カスタマイズ箇所・検証時の注意点）</label><textarea id="f_notes" rows="2" ${dis("notes")}>${e(c.notes)}</textarea></div>
 ${c.id ? `<div class="full"><label>不具合内容（差し戻し理由）</label><textarea id="f_defect" rows="2" ${dis("defect")}>${e(c.defect)}</textarea></div>` : ""}</div>
@@ -388,7 +389,7 @@ function drawDet() {
     b = `${lockMsg}${c.status == "差し戻し" && c.defect ? `<div class="defect">⚠ 不具合内容：${e(c.defect)}</div>` : ""}
 <div class="actions"><b>操作：</b>${actBtns(c, false)}</div>
 <p class="mu small">流れ：検品依頼 →（品質サポート）検品中 → 合格：出荷承認待ち ／ NG：差し戻し →（上長）出荷承認 → 出荷許可書・通知</p>
-${caseForm(c, canF)}<p class="right">${isAdmin() ? `<button class="r" onclick="delCase()">削除</button> ` : ""}${anyF ? `<button class="b" onclick="saveCase()">基本情報を保存</button>` : ""}</p>`;
+${caseForm(c, canF)}<p class="right">${isAdmin() && shipped ? `<button class="r" onclick="delCase()">削除</button> ` : ""}${anyF ? `<button class="b" onclick="saveCase()">基本情報を保存</button>` : ""}</p>`;
   } else if (dtab == "check") {
     let sec = "";
     b = `<div class="sum"><b>集計</b>${RES.map(r => `<span class="tag" style="--k:${RC[r]}">${r}: ${cur.checks.filter(k => k.result == r).length} 件</span>`).join("")}
@@ -446,14 +447,14 @@ ${cur.notifications.map(m => `<div class="t"><b>${e(m.subject)}</b> <small class
   openD(`<div id="updBanner" class="upd">⚠ 他の端末でこの案件が更新されました。入力中の内容は保存されていません。
 <button class="s" onclick="det(cur.case.id)">最新を表示（入力を破棄）</button></div>
 <h3>${e(c.customer)}／${e(c.system)}　${tag(c.status)}　<small>${roundInfo(c)}</small></h3>
-<p class="small">見込み金額：${yen(c.amount)}　担当営業：${e(c.sales)}　担当システム：${e(c.engineer)}　品質サポート担当：${e(c.inspector) || "－"}　出荷予定日：${c.due_date}${c.approved ? `　承認：${e(c.approver)}（${c.approved_date}）` : ""}</p>
+<p class="small">見込み金額：${yen(c.amount)}　担当営業：${e(c.sales)}　担当システム：${e(c.engineer)}　品質サポート担当：${e(c.inspector) || "－"}　出荷予定日：${c.due_date}${c.approved ? `　承認年月日：${c.approved_date}` : ""}</p>
 <div class="tabs">${tabs.map(([k, l]) => `<button class="${k == dtab ? "on" : ""}" onclick="dtab='${k}';drawDet()">${l}</button>`).join("")}</div>${b}
 <p class="right">${shipped ? `<button class="b" onclick="cl();openShip(${c.id})">出荷許可書</button> ` : ""}<button class="s" onclick="cl()">閉じる</button></p>`, true, "detail");
 }
 async function refresh(msg) { if (msg) toast(msg); await load(); if (cur && $("#dlg").open && dlgKind === "detail") await det(cur.case.id); }
 const vbody = extra => Object.assign({version_no: cur.case.version_no}, extra);
 async function saveCase() { await api(`/api/cases/${cur.case.id}`, {method: "PUT", body: vbody(readForm())}); await refresh("基本情報を保存しました。"); }
-async function delCase() { if (!confirm("この案件を削除します。よろしいですか？（元に戻せません）")) return; await api(`/api/cases/${cur.case.id}`, {method: "DELETE"}); $("#dlg").close(); cur = null; await refresh("案件を削除しました。"); }
+async function delCase() { if (!confirm("削除してよろしいですか？")) return; await api(`/api/cases/${cur.case.id}`, {method: "DELETE"}); $("#dlg").close(); cur = null; await refresh("案件を削除しました。"); }
 function ckSet(i, k, v) {
   const r = cur.checks[i]; r[k] = v;
   if (k == "result" && v != "未確認" && !r.checked) r.checked = `${today} ${D.me.name}`;
@@ -493,17 +494,24 @@ async function notify(kind) {
 }
 
 /* ---------- メールソフトでの通知作成（SMTP未設定時） ---------- */
+function openMail(ev) {
+  ev.preventDefault();
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) { toast("メール作成用の別タブを開けませんでした。ポップアップを許可してください。", true); return; }
+  tab.opener = null;
+  tab.location.href = ev.currentTarget.href;
+}
 function showMails(mails, backId) {
   if (!mails || !mails.length) return;
   const permit = m => m.kind === "出荷承認";
   openD(`<h3>✉ メール通知の作成</h3>
-<p class="small">メールサーバー（SMTP）が設定されていないため、通知メールは自動送信されていません。<br>下のボタンでメールソフト（Outlook など）を開き、内容を確認して送信してください。</p>
+<p class="small">メールサーバー（SMTP）が設定されていないため、通知メールは自動送信されていません。<br>下のボタンで別タブにメールソフト（Outlook など）を開き、内容を確認して送信してください。</p>
 ${mails.map(m => `<div class="t mailc"><b>［${e(m.kind)}］${e(m.subject)}</b><br>
 <small>宛先：${e(m.names.join("、")) || "－"} ${m.addrs.length ? `&lt;${e(m.addrs.join(", "))}&gt;` : `<span class="red">（メールアドレス未登録のため、メールソフトで宛先を入力してください）</span>`}</small>
-<div class="a">${permit(m) ? `<a class="s btnlink" href="/api/cases/${m.case_id}/permit.pdf?dl=1">① 出荷許可書PDFを保存</a><a class="b btnlink" href="${e(m.mailto)}">② メールソフトで作成</a>`
-    : `<a class="b btnlink" href="${e(m.mailto)}">メールソフトで作成</a>`}</div></div>`).join("")}
+<div class="a">${permit(m) ? `<a class="s btnlink" href="/api/cases/${m.case_id}/permit.pdf?dl=1">① 出荷許可書PDFを保存</a><a class="b btnlink" href="${e(m.mailto)}" target="_blank" rel="noopener" onclick="openMail(event)">② メールソフトで作成</a>`
+    : `<a class="b btnlink" href="${e(m.mailto)}" target="_blank" rel="noopener" onclick="openMail(event)">メールソフトで作成</a>`}</div></div>`).join("")}
 ${mails.some(permit) ? `<p class="hint">出荷許可書は、①で保存したPDFをメールに添付してください（ブラウザーからメールソフトを開く方法では、ファイルを自動で添付できません）。</p>` : ""}
-<p class="small mu">送信した記録は、案件詳細の「メール通知」タブに残ります。メールソフトが開かない場合は、Windowsの「既定のアプリ」でメール（MAILTO）を開くアプリを確認してください。</p>
+<p class="small mu">送信した記録は、案件詳細の「メール通知」タブに残ります。メール作成画面は別タブで開きます。送信後はこのタブに戻って操作を続けてください。別タブが開かない場合はポップアップを許可してください。メールソフトが開かない場合は、Windowsの「既定のアプリ」でメール（MAILTO）を開くアプリを確認してください。</p>
 <p class="right"><button class="s" onclick="${backId ? `det(${backId})` : "cl()"}">閉じる</button></p>`, false, "mail");
 }
 

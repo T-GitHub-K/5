@@ -436,6 +436,8 @@ def update_case(cid):
 def delete_case(cid):
     require_role(ADMIN)
     c = get_case(cid)
+    if c["status"] != "出荷承認":
+        raise ApiError("出荷承認済みの案件のみ削除できます。")
     db = get_db()
     for a in db.execute("SELECT stored_name FROM attachments WHERE case_id=?", (cid,)):
         p = os.path.join(config.UPLOAD_DIR, a["stored_name"])

@@ -87,12 +87,12 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px}
 a.btnlink{text-decoration:none;display:inline-block}
 .mailc .a{margin-top:8px}
 /* 会社ロゴ */
-.logo.has-img{background:#fff;padding:4px;width:auto;min-width:42px;max-width:176px;height:48px}
+.logo.has-img{background:transparent;padding:0;width:auto;min-width:42px;max-width:176px;height:48px;box-shadow:none}
 .brand:has(.logo.has-img){flex-direction:column;align-items:flex-start;gap:8px}
-.logo.big.has-img{max-width:220px;height:64px;box-shadow:none;border:1px solid var(--bd)}
+.logo.big.has-img{max-width:220px;height:64px;border:0}
 .logo img{max-width:100%;max-height:100%;object-fit:contain;display:block}
 .logoset{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
-.logo-preview{min-width:160px;min-height:90px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1px dashed var(--bd);border-radius:10px;padding:10px;background:#fff}
+.logo-preview{min-width:160px;min-height:90px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1px dashed var(--bd);border-radius:10px;padding:10px;background:transparent}
 .logo-preview img{max-width:240px;max-height:90px;object-fit:contain}
 .sheet-logo{float:right;max-height:48px;max-width:180px;object-fit:contain}
 /* 自動更新 */
