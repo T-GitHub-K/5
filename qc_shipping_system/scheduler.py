@@ -33,7 +33,7 @@ def _loop():
 
 def due_cases(con):
     limit = (date.today() + timedelta(days=config.ALERT_DAYS)).isoformat()
-    return con.execute("SELECT * FROM cases WHERE status<>'出荷承認' AND due_date<>'' AND due_date<=? "
+    return con.execute("SELECT * FROM cases WHERE deleted_at='' AND status<>'出荷承認' AND due_date<>'' AND due_date<=? "
                        "ORDER BY due_date", (limit,)).fetchall()
 
 

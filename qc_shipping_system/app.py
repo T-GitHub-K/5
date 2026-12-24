@@ -149,7 +149,7 @@ def touch(cid: int):
 
 
 def get_case(cid: int):
-    c = get_db().execute("SELECT * FROM cases WHERE id=?", (cid,)).fetchone()
+    c = get_db().execute("SELECT * FROM cases WHERE id=? AND deleted_at=''", (cid,)).fetchone()
     if not c:
         raise ApiError("案件が見つかりません。他の端末で削除された可能性があります。", 404)
     return c
@@ -308,7 +308,8 @@ def bootstrap():
     me_ = {k: u[k] for k in ("id", "login_id", "name", "role", "email")}
     me_["must_change"] = bool(config.FORCE_PW_CHANGE and u["must_change"])
     tasks = [dict(r) for r in db.execute(
-        "SELECT t.*, c.status, c.customer, c.system, c.engineer FROM tasks t JOIN cases c ON c.id=t.case_id ORDER BY t.due_date")]
+        "SELECT t.*, c.status, c.customer, c.system, c.engineer FROM tasks t JOIN cases c ON c.id=t.case_id "
+        "WHERE c.deleted_at='' ORDER BY t.due_date")]
     logs = [dict(r) for r in db.execute("SELECT * FROM activity ORDER BY id DESC LIMIT 10")]
     y, m = date.today().year, date.today().month
     sales = []
@@ -316,14 +317,19 @@ def bootstrap():
         mm, yy = m - i, y
         while mm <= 0:
             mm, yy = mm + 12, yy - 1
-        total = db.execute("SELECT COALESCE(SUM(amount),0) FROM cases WHERE substr(order_date,1,7)=?",
+        total = db.execute("SELECT COALESCE(SUM(amount),0) FROM cases WHERE deleted_at='' AND substr(order_date,1,7)=?",
                            (f"{yy:04d}-{mm:02d}",)).fetchone()[0]
         sales.append([f"{mm}月", total])
     admin = u["role"] == ADMIN
     cols = "id,login_id,name,role,email,active,must_change,locked_until,last_login" if admin else "id,name,role"
     users = [dict(r) for r in db.execute(f"SELECT {cols} FROM users ORDER BY id")]
     master = [dict(r) for r in db.execute("SELECT * FROM check_master ORDER BY no")] if admin else []
-    return jsonify(rev=current_rev(), me=me_, cases=[dict(r) for r in db.execute(CASE_SQL + " ORDER BY c.due_date")],
+    archived_cases = ([dict(r) for r in db.execute(
+        "SELECT id,customer,system,status,deleted_at,deleted_by FROM cases WHERE deleted_at<>'' ORDER BY deleted_at DESC")]
+        if admin else [])
+    return jsonify(rev=current_rev(), me=me_, cases=[dict(r) for r in db.execute(
+                       CASE_SQL + " WHERE c.deleted_at='' ORDER BY c.due_date")],
+                   archived_cases=archived_cases,
                    tasks=tasks, log=logs, sales=sales, users=users, master=master,
                    statuses=STATUSES, results=RESULTS, roles=ROLES, soft_types=SOFT_TYPES,
                    check_kinds=CHECK_KINDS, check_targets=CHECK_TARGETS, auto_keys=AUTO_KEYS,
@@ -386,7 +392,7 @@ def create_case():
 @login_required
 def case_detail(cid):
     db = get_db()
-    c = db.execute(CASE_SQL + " WHERE c.id=?", (cid,)).fetchone()
+    c = db.execute(CASE_SQL + " WHERE c.id=? AND c.deleted_at=''", (cid,)).fetchone()
     if not c:
         raise ApiError("案件が見つかりません。他の端末で削除された可能性があります。", 404)
     q = lambda sql: [dict(r) for r in db.execute(sql, (cid,))]  # noqa: E731
@@ -439,12 +445,28 @@ def delete_case(cid):
     if c["status"] != "出荷承認":
         raise ApiError("出荷承認済みの案件のみ削除できます。")
     db = get_db()
-    for a in db.execute("SELECT stored_name FROM attachments WHERE case_id=?", (cid,)):
-        p = os.path.join(config.UPLOAD_DIR, a["stored_name"])
-        if os.path.exists(p):
-            os.remove(p)
-    db.execute("DELETE FROM cases WHERE id=?", (cid,))
-    log(f"案件「{c['system']}」を削除しました。")
+    deleted_at = now()
+    db.execute("UPDATE cases SET deleted_at=?,deleted_by=? WHERE id=?", (deleted_at, me(), cid))
+    touch(cid)
+    record(cid, "案件アーカイブ", "", f"{deleted_at}（{me()}）")
+    log(f"案件「{c['system']}」を削除済み案件へ移動しました。")
+    db.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/cases/<int:cid>/restore")
+@login_required
+def restore_case(cid):
+    require_role(ADMIN)
+    db = get_db()
+    c = db.execute("SELECT * FROM cases WHERE id=? AND deleted_at<>''", (cid,)).fetchone()
+    if not c:
+        raise ApiError("削除済み案件が見つかりません。", 404)
+    archived = f"{c['deleted_at']}（{c['deleted_by']}）"
+    db.execute("UPDATE cases SET deleted_at='',deleted_by='' WHERE id=?", (cid,))
+    touch(cid)
+    record(cid, "案件アーカイブ", archived, "復元")
+    log(f"案件「{c['system']}」を削除済み案件から復元しました。")
     db.commit()
     return jsonify(ok=True)
 
@@ -552,13 +574,16 @@ def approve(cid):
     require_role(APPROVER)
     c = get_case(cid)
     b = body()
-    name, d = (b.get("name") or "").strip(), (b.get("date") or "").strip()
-    if not name or not d:
-        raise ApiError("承認者氏名と承認年月日を入力してください。")
+    supplied_name, d = (b.get("name") or "").strip(), (b.get("date") or "").strip()
+    if supplied_name and supplied_name != me():
+        raise ApiError("承認者氏名はログインユーザーと一致する必要があります。")
+    if not d:
+        raise ApiError("承認年月日を入力してください。")
+    name = me()
     if c["status"] != "出荷承認待ち":
         raise ApiError("「出荷承認待ち」の案件のみ承認できます。差し戻しの案件は承認できません。")
     inspectors = split_names(c["inspector"])
-    if {name, me()} & {c["engineer"], *inspectors}:
+    if me() in {c["engineer"], *inspectors}:
         raise ApiError("担当システム（作成者）・品質サポート担当本人は承認できません。（手順書QA-001：独立した承認）")
     db = get_db()
     db.execute("UPDATE cases SET status='出荷承認', approved=1, approver=?, approved_date=? WHERE id=?", (name, d, cid))
@@ -906,7 +931,9 @@ def upload(cid):
 @app.get("/api/attachments/<int:aid>")
 @login_required
 def download(aid):
-    a = get_db().execute("SELECT * FROM attachments WHERE id=?", (aid,)).fetchone()
+    a = get_db().execute(
+        "SELECT a.* FROM attachments a JOIN cases c ON c.id=a.case_id "
+        "WHERE a.id=? AND c.deleted_at=''", (aid,)).fetchone()
     if not a:
         raise ApiError("ファイルが見つかりません。", 404)
     return send_file(os.path.join(config.UPLOAD_DIR, a["stored_name"]), as_attachment=True, download_name=a["filename"])
@@ -952,7 +979,8 @@ def notify_manual(cid):
 def analytics():
     db = get_db()
     rounds = [dict(r) for r in db.execute(
-        "SELECT r.*, c.engineer, c.system, c.customer FROM rounds r JOIN cases c ON c.id=r.case_id ORDER BY r.ts")]
+        "SELECT r.*, c.engineer, c.system, c.customer FROM rounds r JOIN cases c ON c.id=r.case_id "
+        "WHERE c.deleted_at='' ORDER BY r.ts")]
     total = len(rounds)
     back = [r for r in rounds if r["result"] == "差し戻し"]
     firsts = [r for r in rounds if r["round_no"] == 1]
@@ -965,7 +993,8 @@ def analytics():
                 pass
     lead = []
     for r in db.execute("""SELECT c.created_at, MAX(h.ts) AS ts FROM cases c JOIN changes h ON h.case_id=c.id
-                           WHERE c.status='出荷承認' AND h.field='状況' AND h.new='出荷承認' GROUP BY c.id"""):
+                           WHERE c.deleted_at='' AND c.status='出荷承認' AND h.field='状況'
+                           AND h.new='出荷承認' GROUP BY c.id"""):
         try:
             lead.append((datetime.fromisoformat(r["ts"]) - datetime.fromisoformat(r["created_at"])).total_seconds() / 86400)
         except (TypeError, ValueError):

@@ -8,7 +8,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import config
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # 状況（手順書 QA-001「3.2 ステータス定義表」の用語に統一。検品中は作業マニュアルに準拠）
 STATUSES = ["検品依頼", "検品中", "出荷承認待ち", "差し戻し", "出荷承認"]
@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS cases (
     approved        INTEGER NOT NULL DEFAULT 0,
     approver        TEXT NOT NULL DEFAULT '',
     approved_date   TEXT NOT NULL DEFAULT '',
+    deleted_at      TEXT NOT NULL DEFAULT '',
+    deleted_by      TEXT NOT NULL DEFAULT '',
     round_no        INTEGER NOT NULL DEFAULT 1,  -- 検品回数（再検品依頼で +1）
     inspect_started TEXT NOT NULL DEFAULT '',    -- 今回の検品開始日時
     version_no      INTEGER NOT NULL DEFAULT 1,  -- 同時編集検知用
@@ -210,6 +212,8 @@ ADD_COLUMNS = [
     ("cases", "round_no INTEGER NOT NULL DEFAULT 1"),
     ("cases", "inspect_started TEXT NOT NULL DEFAULT ''"),
     ("cases", "version_no INTEGER NOT NULL DEFAULT 1"),
+    ("cases", "deleted_at TEXT NOT NULL DEFAULT ''"),
+    ("cases", "deleted_by TEXT NOT NULL DEFAULT ''"),
     ("case_checks", "kind TEXT NOT NULL DEFAULT '検品'"),
     ("case_checks", "auto_key TEXT NOT NULL DEFAULT ''"),
 ]
@@ -304,6 +308,7 @@ def migrate(con):
                 "INSERT INTO check_master(no,category,item,kind,auto_key) VALUES(?,?,?,?,?)",
                 [(no, cat, item, "承認出荷" if no in AUTO_BY_NO else "検品", AUTO_BY_NO.get(no, ""))
                  for no, cat, item in DEFAULT_CHECK_ITEMS])
+    if ver < SCHEMA_VERSION:
         kv_set(con, "schema_version", str(SCHEMA_VERSION))
 
 

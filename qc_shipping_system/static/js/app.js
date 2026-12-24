@@ -13,7 +13,8 @@ const iso = (o = 0) => { const d = new Date(); d.setDate(d.getDate() + o); retur
 const today = iso();
 const MENU = [["login", "🔑 ログイン切替"], ["dash", "ダッシュボード"], ["cases", "案件一覧"], ["tasks", "タスク"],
   ["appr", "承認待ち"], ["rep", "状況レポート"], ["qa", "品質分析"],
-  ["master", "チェック項目", 1], ["users", "ユーザー管理", 1], ["backup", "バックアップ", 1], ["settings", "システム設定", 1]];
+  ["master", "チェック項目", 1], ["users", "ユーザー管理", 1], ["backup", "バックアップ", 1], ["settings", "システム設定", 1],
+  ["archive", "削除済み案件", 1]];
 // 状況ごとの操作ボタン [変更先, ラベル, ボタン色]
 const ACTIONS = {
   検品依頼: [["検品中", "▶ 検品開始", "b"]],
@@ -205,8 +206,9 @@ function render() {
     [`納期アラート（${D.alert_days}日以内・超過）が${da}件あります。`, "dash", da], [`期限切れのタスクが${ov}件あります。`, "tasks", ov]];
   $("#nl").innerHTML = notes.map(x => `<div onclick="go('${x[1]}')">🔔 ${x[0]}</div>`).join("");
   $("#bellN").textContent = notes.filter(x => x[2]).length;
-  if (["master", "users", "backup", "settings"].includes(view) && !isAdmin()) view = "dash";
-  const V = {dash: vDash, cases: vCases, tasks: vTasks, appr: vAppr, qa: vQa, master: vMaster, users: vUsers, backup: vBackup, settings: vSettings}[view];
+  if (["master", "users", "backup", "settings", "archive"].includes(view) && !isAdmin()) view = "dash";
+  const V = {dash: vDash, cases: vCases, tasks: vTasks, appr: vAppr, qa: vQa, master: vMaster, users: vUsers,
+    backup: vBackup, settings: vSettings, archive: vArchive}[view];
   $("#view").innerHTML = (V || vRep)(cs, ts, n);
 }
 function vDash(cs, ts, n) {
@@ -263,6 +265,22 @@ function vRep() {
   return `<div class="card"><h3>直近6か月の受注金額推移（受注日ベース）</h3>${bars(D.sales, v => `<small>${(v / 1e4).toLocaleString("ja-JP")}万円</small>`)}</div>
 <div class="card"><h3>担当営業ごとの受注金額ランキング</h3>${a.map((x, i) => `<div class="rank"><b>${i + 1}位</b><span style="width:48px">${e(x[0] || "未設定")}</span><div class="bar" style="width:${x[1] / a[0][1] * 50}%;background:${["#2f7bf0", "#18a8d8", "#6366f1"][i % 3]}"></div>${yen(x[1])}</div>`).join("")}</div>
 <div class="card"><h3>状況ごとの件数</h3>${bars(ST.map(s => [s, D.cases.filter(c => c.status == s).length]), v => `<small>${v}件</small>`)}</div>`;
+}
+
+/* ---------- 削除済み案件（管理者） ---------- */
+function vArchive() {
+  const cases = D.archived_cases || [];
+  return `<div class="card"><h3>削除済み案件</h3>
+<p class="small mu">削除した案件はここに保管され、通常の一覧・集計には表示されません。案件の履歴・添付ファイルは保持されます。管理者はいつでも復元できます。</p>
+<div class="wrap"><table><thead><tr><th>削除日時</th><th>削除者</th><th>お客様名</th><th>システム名</th><th>削除時の状況</th><th></th></tr></thead><tbody>
+${cases.map(c => `<tr><td>${e(c.deleted_at)}</td><td>${e(c.deleted_by)}</td><td>${e(c.customer)}</td><td>${e(c.system)}</td><td>${tag(c.status)}</td><td><button class="b" onclick="restoreCase(${c.id})">復元</button></td></tr>`).join("") || `<tr><td colspan=6 class="mu">削除済み案件はありません。</td></tr>`}
+</tbody></table></div></div>`;
+}
+async function restoreCase(id) {
+  const c = (D.archived_cases || []).find(x => x.id === id);
+  if (!c || !confirm(`案件「${c.system}」を通常の一覧に復元しますか？`)) return;
+  await api(`/api/cases/${id}/restore`, {method: "POST"});
+  await refresh(`案件「${c.system}」を復元しました。`);
 }
 
 /* ---------- 品質分析 ---------- */
@@ -354,15 +372,15 @@ function openAp(id) {
   const c = C(id), back = $("#dlg").open && dlgKind === "detail";
   openD(`<h3>出荷承認</h3><p>${e(c.customer)}／${e(c.system)}　${tag(c.status)}　${roundInfo(c)}</p>
 <p class="small">品質チェック結果：OK ${c.cnt_ok}／NG ${c.cnt_ng}／未確認 ${c.cnt_un}／対象外 ${c.cnt_na}${c.prog_total ? `　プログラム ${c.prog_ok}/${c.prog_total}本 OK` : ""}</p>
-<label>承認者氏名</label><input id="an" value="${e(D.me.name)}"><label>承認年月日</label><input id="ad" type="date" value="${today}"><div id="wn" class="warn"></div>
+<label>承認者氏名（ログインユーザー）</label><input value="${e(D.me.name)}" readonly><label>承認年月日</label><input id="ad" type="date" value="${today}"><div id="wn" class="warn"></div>
 <p class="small mu">承認すると出荷許可書（PDF）を添付して、担当営業・担当システム・品質サポート担当へ通知します。</p>
 <p class="right"><button class="s" onclick="${back ? `det(${id})` : "cl()"}">キャンセル</button> <button class="g" onclick="ap(${id},${back})">承認する</button></p>`);
 }
 async function ap(id, back) {
-  const a = $("#an"), d = $("#ad"), m = [a, d].filter(x => !x.value.trim());
-  if (m.length) { $("#wn").textContent = "承認者氏名と承認年月日を入力してください。"; m.forEach(x => { x.classList.remove("shake"); void x.offsetWidth; x.classList.add("shake"); }); return; }
+  const d = $("#ad");
+  if (!d.value.trim()) { $("#wn").textContent = "承認年月日を入力してください。"; d.classList.add("shake"); return; }
   let r;
-  try { r = await api(`/api/cases/${id}/approve`, {method: "POST", body: {name: a.value, date: d.value}, quiet: true}); }
+  try { r = await api(`/api/cases/${id}/approve`, {method: "POST", body: {date: d.value}, quiet: true}); }
   catch (x) { $("#wn").textContent = x.message; return; }
   if (back) { await load(); await det(id); } else { cl(); await refresh(); }
   toast(`「${C(id).system}」を出荷承認しました。`);
@@ -454,7 +472,7 @@ ${cur.notifications.map(m => `<div class="t"><b>${e(m.subject)}</b> <small class
 async function refresh(msg) { if (msg) toast(msg); await load(); if (cur && $("#dlg").open && dlgKind === "detail") await det(cur.case.id); }
 const vbody = extra => Object.assign({version_no: cur.case.version_no}, extra);
 async function saveCase() { await api(`/api/cases/${cur.case.id}`, {method: "PUT", body: vbody(readForm())}); await refresh("基本情報を保存しました。"); }
-async function delCase() { if (!confirm("削除してよろしいですか？")) return; await api(`/api/cases/${cur.case.id}`, {method: "DELETE"}); $("#dlg").close(); cur = null; await refresh("案件を削除しました。"); }
+async function delCase() { if (!confirm("削除してよろしいですか？")) return; await api(`/api/cases/${cur.case.id}`, {method: "DELETE"}); $("#dlg").close(); cur = null; await refresh("案件を削除済み案件へ移動しました。"); }
 function ckSet(i, k, v) {
   const r = cur.checks[i]; r[k] = v;
   if (k == "result" && v != "未確認" && !r.checked) r.checked = `${today} ${D.me.name}`;

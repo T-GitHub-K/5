@@ -60,6 +60,11 @@ def test_login_required(client):
 
 def test_full_flow_with_rounds_and_auto_checks(client):
     cid = new_case(client)
+    attachment = client.post(f"/api/cases/{cid}/attachments",
+                             data={"file": (io.BytesIO(b"test evidence"), "evidence.txt")},
+                             content_type="multipart/form-data")
+    assert attachment.status_code == 200
+    aid = detail(client, cid)["attachments"][0]["id"]
     d = detail(client, cid)
     assert d["case"]["status"] == "検品依頼" and len(d["checks"]) == 18
     # 開発者は検品開始できない（役割）
@@ -111,7 +116,7 @@ def test_full_flow_with_rounds_and_auto_checks(client):
     login(client, "kawamura")
     assert client.post(f"/api/cases/{cid}/approve", json={"name": "石川", "date": "2030-01-01"}).status_code == 400
     assert client.post(f"/api/cases/{cid}/approve", json={"name": "", "date": ""}).status_code == 400
-    r = client.post(f"/api/cases/{cid}/approve", json={"name": "河村", "date": "2030-01-01"})
+    r = client.post(f"/api/cases/{cid}/approve", json={"date": "2030-01-01"})
     assert r.status_code == 200
     mails = r.get_json()["mails"]   # SMTP未設定 → メールソフト作成用の情報が返る
     assert mails and mails[0]["kind"] == "出荷承認" and mails[0]["mailto"].startswith("mailto:")
@@ -120,6 +125,7 @@ def test_full_flow_with_rounds_and_auto_checks(client):
     d = detail(client, cid)
     res = {k["no"]: k["result"] for k in d["checks"]}
     assert d["case"]["status"] == "出荷承認" and d["case"]["approved"] == 1
+    assert d["case"]["approver"] == "河村"
     assert all(res[n] == "OK" for n in (15, 16, 17, 18))
     assert [r["result"] for r in d["rounds"]] == ["差し戻し", "合格"]
     assert any(h["field"] == "状況" and h["new"] == "出荷承認" for h in d["changes"])
@@ -132,8 +138,26 @@ def test_full_flow_with_rounds_and_auto_checks(client):
     login(client, "admin")
     assert client.delete(f"/api/cases/{cid}").status_code == 200
     assert client.get(f"/api/cases/{cid}").status_code == 404
+    b = client.get("/api/bootstrap").get_json()
+    assert cid not in {c["id"] for c in b["cases"]}
+    assert client.get(f"/api/attachments/{aid}").status_code == 404
+    archived = next(c for c in b["archived_cases"] if c["id"] == cid)
+    assert archived["deleted_by"] == "管理者"
+    assert archived["status"] == "出荷承認"
+    login(client, "kawamura")
+    assert client.get("/api/bootstrap").get_json()["archived_cases"] == []
+    assert client.post(f"/api/cases/{cid}/restore").status_code == 403
+    login(client, "admin")
+    assert client.post(f"/api/cases/{cid}/restore").status_code == 200
+    restored = detail(client, cid)
+    assert restored["case"]["status"] == "出荷承認"
+    assert [r["result"] for r in restored["rounds"]] == ["差し戻し", "合格"]
+    assert restored["attachments"][0]["id"] == aid
+    downloaded = client.get(f"/api/attachments/{aid}")
+    assert downloaded.status_code == 200 and downloaded.data == b"test evidence"
     logs = client.get("/api/bootstrap").get_json()["log"]
-    assert any(x["message"] == "案件「テストシステム」を削除しました。" for x in logs)
+    assert any(x["message"] == "案件「テストシステム」を削除済み案件へ移動しました。" for x in logs)
+    assert any(x["message"] == "案件「テストシステム」を削除済み案件から復元しました。" for x in logs)
 
 
 def test_only_approved_cases_can_be_deleted(client):
@@ -150,7 +174,7 @@ def test_independence(client):
     r = client.post("/api/cases", json={"customer": "A", "system": "B", "engineer": "森下", "inspector": "森下"})
     assert r.status_code == 400
     # 承認者自身が品質サポート担当の案件は承認できない
-    cid = new_case(client, inspector="")
+    cid = new_case(client, engineer="管理者", inspector="")
     login(client, "ishikawa")
     status(client, cid, "検品中")
     pass_all_checks(client, cid)
@@ -158,6 +182,8 @@ def test_independence(client):
     login(client, "admin")
     r = client.post(f"/api/cases/{cid}/approve", json={"name": "石川", "date": "2030-01-01"})
     assert r.status_code == 400
+    r = client.post(f"/api/cases/{cid}/approve", json={"date": "2030-01-01"})
+    assert r.status_code == 400 and "本人" in r.get_json()["error"]
 
 
 def test_field_roles_and_conflict(client):
@@ -299,6 +325,23 @@ def test_migration_from_v1(tmp_path):
     assert con.execute("SELECT auto_key FROM case_checks WHERE no=13").fetchone()[0] == "sendback"
     assert con.execute("SELECT must_change FROM users").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(*) FROM check_master").fetchone()[0] == 18
+    assert {"deleted_at", "deleted_by"} <= database._cols(con, "cases")
+    assert database.kv_get(con, "schema_version") == str(database.SCHEMA_VERSION)
+
+
+def test_migration_from_v2_adds_archive_columns(tmp_path):
+    import database
+
+    p = tmp_path / "v2.db"
+    old_schema = database.SCHEMA.replace("    deleted_at      TEXT NOT NULL DEFAULT '',\n", "")
+    old_schema = old_schema.replace("    deleted_by      TEXT NOT NULL DEFAULT '',\n", "")
+    con = database.connect(str(p))
+    con.executescript(old_schema)
+    database.kv_set(con, "schema_version", "2")
+    database.migrate(con)
+    assert {"deleted_at", "deleted_by"} <= database._cols(con, "cases")
+    assert database.kv_get(con, "schema_version") == str(database.SCHEMA_VERSION)
+    con.close()
 
 
 def test_logo(client):
