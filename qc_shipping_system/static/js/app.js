@@ -95,7 +95,7 @@ function canAct(c, to) {
   if (!canT(c.status, to)) return false;
   if (c.status === "検品中" && ["出荷承認待ち", "差し戻し"].includes(to) && (!isInspector(c) || D.me.name === c.engineer)) return false;
   if (c.status === "検品依頼" && D.me.name === c.engineer) return false;
-  if (to === "出荷承認" && !isAdmin() && [c.engineer, ...names(c.inspector)].includes(D.me.name)) return false;
+  if (to === "出荷承認" && [c.engineer, ...names(c.inspector)].includes(D.me.name)) return false;
   return true;
 }
 function actBtns(c, stop = true) {
@@ -530,7 +530,12 @@ function openShip(id) {
 <div class="bt"><button class="b" onclick="printShip(${id})">印刷する</button><a class="s" style="text-decoration:none" href="/api/cases/${id}/permit.pdf?dl=1" onclick="setTimeout(load,800)">📄 PDFで保存</a><button class="s" onclick="$('#ship').style.display='none'">閉じる</button></div>`;
   $("#ship").style.display = "block";
 }
-async function printShip(id) { try { await api(`/api/cases/${id}/printed`, {method: "POST"}); } catch (_) { /* 印刷は続行 */ } window.print(); load(); }
+async function printShip(id) {
+  try { await api(`/api/cases/${id}/printed`, {method: "POST", quiet: true}); }
+  catch (error) { if (error.status !== 401) toast(error.message, true); return; }
+  window.print();
+  load();
+}
 
 /* ---------- チェック項目マスタ（管理者） ---------- */
 function vMaster() {
