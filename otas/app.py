@@ -70,13 +70,30 @@ d = df[df["カテゴリ"].isin(cats)]
 topics = st.sidebar.multiselect("トピック", sorted(d["トピック"].dropna().astype(str).unique()))
 products = st.sidebar.multiselect("製品区分", sorted(d["製品区分"].dropna().astype(str).unique()))
 company = st.sidebar.text_input("会社名(部分一致)")
-d_with_dates = d["日付"].dropna()
+d_with_dates = df["日付"].dropna()
 if d_with_dates.empty:
     period = None
 else:
     dmin = d_with_dates.min().date()
     dmax = d_with_dates.max().date()
-    period = st.sidebar.date_input("期間", (dmin, dmax), min_value=dmin, max_value=dmax)
+    period_start = st.sidebar.date_input(
+        "開始日",
+        value=dmin,
+        min_value=dmin,
+        max_value=dmax,
+        key="period_start",
+    )
+    period_end = st.sidebar.date_input(
+        "終了日",
+        value=dmax,
+        min_value=dmin,
+        max_value=dmax,
+        key="period_end",
+    )
+    if period_end < period_start:
+        st.sidebar.warning("終了日には開始日以降の日付を指定してください。")
+        period_end = period_start
+    period = (period_start, period_end)
 incl_nodate = st.sidebar.checkbox("日付なしの行も含める", value=True)
 kubun = st.sidebar.multiselect(
     "分類区分(その他・分類外のみ)",
@@ -122,7 +139,7 @@ with tab1:
         on_select="rerun",
         selection_mode="single-row",
         key="search_results",
-        alt="検索条件に一致した日報の検索結果",
+        alt="検索条件に一致した日報の一覧",
     )
     if ev.selection.rows:                       # 行を選ぶと下に全文表示
         r = res.iloc[ev.selection.rows[0]]

@@ -330,7 +330,7 @@ function openNew() {
 async function add() {
   const v = readForm();
   if (!v.customer.trim() || !v.system.trim()) { $("#wn").textContent = "お客様名とシステム名を入力してください。"; return; }
-  try { const r = await api("/api/cases", {method: "POST", body: v, quiet: true}); dlgKind = ""; toast(`案件「${v.system}」を登録しました。プログラムメニューリストを登録・添付してください。`); await load(); await det(r.id, "prog"); showMails(r.mails, r.id); }
+  try { const r = await api("/api/cases", {method: "POST", body: v, quiet: true}); dlgKind = ""; toast(`案件「${v.system}」を登録しました。プログラム確認には初期リストを登録しています。内容を確認・編集してください。`); await load(); await det(r.id, "prog"); showMails(r.mails, r.id); }
   catch (x) { $("#wn").textContent = x.message; }
 }
 
@@ -424,7 +424,7 @@ ${canCk ? `<p class="right"><button class="b" onclick="saveChecks()">チェッ�
     const P = cur.programs, dS = canPs ? "" : "disabled", dR = canCk ? "" : "disabled";
     b = `<div class="sum"><b>プログラムメニューリスト</b>${RES.map(r => `<span class="tag" style="--k:${RC[r]}">${r}: ${P.filter(p => (p.result || "未確認") == r).length}</span>`).join("")}<span class="sp"></span>
 ${canCk ? `<button class="s" onclick="progAllOk()">未確認をすべてOKにする</button>` : ""}</div>
-<p class="hint">チェック項目6「メニューリストに記載された全プログラムが起動・遷移できるか」を1本ずつ確認します。${canPs ? "" : "（一覧の編集は検品依頼・検品中・差し戻しの間、営業・システム開発・品質サポートが行えます）"}${canCk ? "" : "　判定は検品中に品質サポート担当が入力します。"}</p>
+<p class="hint">チェック項目6「メニューリストに記載された全プログラムが起動・遷移できるか」を1本ずつ確認します。新規案件には初期リスト（販売管理・マスタ・月次）を登録しています。実際の納入対象に合わせて追加・編集・削除してください。${canPs ? "" : "（一覧の編集は検品依頼・検品中・差し戻しの間、営業・システム開発・品質サポートが行えます）"}${canCk ? "" : "　判定は検品中に品質サポート担当が入力します。"}</p>
 <div class="wrap" style="max-height:42vh;overflow:auto"><table class="ck"><thead><tr><th>No</th><th>メニュー</th><th>プログラム名</th><th>区分</th><th>判定</th><th>確認日・担当</th><th>備考</th><th></th></tr></thead><tbody>
 ${P.map((p, i) => `<tr><td>${i + 1}</td><td><input value="${e(p.menu)}" onchange="pSet(${i},'menu',this.value)" ${dS}></td><td><input value="${e(p.name)}" onchange="pSet(${i},'name',this.value)" ${dS} style="min-width:160px"></td>
 <td><input value="${e(p.ptype)}" onchange="pSet(${i},'ptype',this.value)" ${dS} list="dl_pt" style="width:110px"></td>

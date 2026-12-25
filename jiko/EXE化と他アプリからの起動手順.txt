@@ -1,0 +1,186 @@
+事故略図作成ツール
+EXE化・他アプリからの起動・インストーラー作成手順
+========================================================
+
+この資料は Windows 11 を想定しています。
+
+このアプリは通常のデスクトップアプリではなく、Streamlit のローカルWebサーバーを起動し、
+ブラウザーに画面を表示します。PythonがないPCへ配布するには、Python実行環境と必要な
+ライブラリをEXEに同梱します。
+
+配布方法は次の2つです。
+
+  A. JikoLauncher.exe を直接配布する（PyInstallerの単一EXE）
+  B. セットアップEXEを配布する（Inno Setupインストーラー）
+
+BはAのEXEをインストール先に配置する方式です。利用者のPCにPythonをインストールする
+必要はありません。Streamlitのパッケージングは通常の単純なPythonスクリプトより複雑な
+ため、必ずPython未導入のPCで動作確認してください。
+
+必要なもの
+----------
+
+・Windowsの開発用PC（配布先と同じWindows種別・CPUアーキテクチャを推奨）
+・Python 3.10以上
+・インターネット接続
+・インストーラーも作る場合は Inno Setup
+
+このアプリはGoogleマップとFabric.jsをインターネットから読み込みます。EXEにしても
+これらは同梱されないため、利用するPCにはインターネット接続が必要です。
+また、Googleマップの表示・画像利用はGoogleの利用条件に従ってください。
+
+対象ファイル
+------------
+
+ビルド時に次のファイルを同じプロジェクトフォルダーに置きます。
+
+  app.py
+  editor.html
+  requirements.txt
+  launcher.py（この資料の後半にある内容で新規作成）
+
+app.py は editor.html を同じフォルダーから読み込むため、両方をEXEに含めます。
+
+1. まずPython環境で通常起動を確認
+-----------------------------------
+
+プロジェクトフォルダーでコマンドプロンプトまたはPowerShellを開き、次を実行します。
+
+  py -3 -m venv .venv-build
+  .\.venv-build\Scripts\python.exe -m pip install --upgrade pip
+  .\.venv-build\Scripts\python.exe -m pip install -r requirements.txt
+  .\.venv-build\Scripts\python.exe -m streamlit run app.py
+
+ブラウザーに画面が表示されることを確認し、Ctrl+Cで終了します。
+現在のrequirements.txtはStreamlitのバージョンを固定していません。再ビルドのたびに
+動作が変わらないようにする場合は、利用するStreamlitのバージョンを決めて記録して
+ください。
+
+2. 起動用スクリプト launcher.py を作成
+---------------------------------------
+
+プロジェクトフォルダーに launcher.py という名前で次の内容を保存します。
+
+  import sys
+  from pathlib import Path
+
+  from streamlit.web import cli as stcli
+
+  bundle_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+  app_file = bundle_dir / "app.py"
+
+  sys.argv = [
+      "streamlit",
+      "run",
+      str(app_file),
+      "--server.address=127.0.0.1",
+      "--server.port=8501",
+      "--browser.gatherUsageStats=false",
+  ]
+
+  raise SystemExit(stcli.main())
+
+この設定ではPC内からだけアクセスできるアドレス（127.0.0.1）を使います。
+起動時にブラウザーを自動で開くStreamlitの標準動作を利用します。8501番ポートを
+別アプリが使用中の場合は起動できないことがあるため、他アプリから同時に複数回
+起動しないようにしてください。
+
+3. PyInstallerで単一EXEを作成
+------------------------------
+
+同じプロジェクトフォルダーで、仮想環境内のPyInstallerをインストールします。
+
+  .\.venv-build\Scripts\python.exe -m pip install pyinstaller
+
+続けて、次のコマンドでビルドします。
+
+  .\.venv-build\Scripts\python.exe -m PyInstaller --clean --noconfirm --onefile --name JikoLauncher --collect-all streamlit --add-data "app.py;." --add-data "editor.html;." launcher.py
+
+成功すると、次のファイルが作成されます。
+
+  dist\JikoLauncher.exe
+
+最初の確認では、コマンドプロンプトからEXEを起動してください。エラーがあれば
+コンソールに表示されます。画面が開き、住所表示・編集・PNG保存が動くことを確認
+します。問題の調査が終わるまでは、コンソールを表示した状態でテストしてください。
+
+4. 他のアプリから起動
+----------------------
+
+呼び出し元アプリは、インストール先の JikoLauncher.exe をプロセスとして起動します。
+例えば.NETアプリでは、概ね次のように起動できます。
+
+  string exe = Path.Combine(
+      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+      "Programs", "事故略図作成ツール", "JikoLauncher.exe");
+  Process.Start(new ProcessStartInfo { FileName = exe, UseShellExecute = true });
+
+起動後、Streamlitサーバーが準備できてからブラウザーが開くまで時間がかかります。
+呼び出し元アプリはEXEを起動した直後に終了させたり、子プロセスを強制終了したり
+しないでください。二重起動を防ぐ処理も呼び出し元に追加してください。
+
+配布するEXEをインストールせずに直接使う場合は、exe変数に配布先での
+JikoLauncher.exeのフルパスを設定してください。
+
+5. Inno Setupでインストーラーを作成（任意）
+-------------------------------------------
+
+Inno Setupを開発用PCにインストールし、次の内容を例えば setup.iss という名前で
+プロジェクトフォルダーに保存します。
+
+  [Setup]
+  AppId=JikoDrawingTool
+  AppName=事故略図作成ツール
+  AppVersion=1.0.0
+  DefaultDirName={localappdata}\Programs\事故略図作成ツール
+  DefaultGroupName=事故略図作成ツール
+  PrivilegesRequired=lowest
+  OutputDir=.
+  OutputBaseFilename=事故略図作成ツール_セットアップ
+  Compression=lzma2
+  SolidCompression=yes
+  WizardStyle=modern
+
+  [Tasks]
+  Name: "desktopicon"; Description: "デスクトップにショートカットを作成"; Flags: unchecked
+
+  [Files]
+  Source: "dist\JikoLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+  [Icons]
+  Name: "{autoprograms}\事故略図作成ツール"; Filename: "{app}\JikoLauncher.exe"
+  Name: "{autodesktop}\事故略図作成ツール"; Filename: "{app}\JikoLauncher.exe"; Tasks: desktopicon
+
+Inno Setupでsetup.issを開き、Compileを実行します。成功するとプロジェクト
+フォルダーに次のセットアップファイルができます。
+
+  事故略図作成ツール_セットアップ.exe
+
+このセットアップEXEを配布先PCで実行します。インストール後、呼び出し元アプリは
+前項の例のパスからJikoLauncher.exeを起動できます。インストール先を変更できる
+設定にする場合、呼び出し元アプリ側も実際のインストール先を取得する必要があります。
+
+6. 配布前の確認
+----------------
+
+PythonがインストールされていないWindows PCで、次を確認してください。
+
+・セットアップからインストールでき、起動用EXEを起動できる
+・ブラウザーが開き、地図と編集画面を表示できる
+・画像貼り付けとPNG保存ができる
+・他アプリから起動でき、起動中に呼び出し元を終了しても画面が動作する
+・EXEを二重起動した場合や8501番ポートが使用中の場合の挙動を確認する
+・社内のセキュリティソフトで許可が必要か確認する
+
+注意事項
+--------
+
+・PyInstallerの単一EXEは、起動時に内部ファイルを一時フォルダーへ展開します。
+  初回起動が遅くなることがあり、セキュリティソフトが警告する場合もあります。
+・単一EXEのビルドが失敗する、または実行時にStreamlitのファイル不足エラーが出る
+  場合は、onedir形式（EXEと関連ファイルをフォルダーで配布）を試してください。
+  PyInstallerではonedirが標準形式で、Streamlitのような依存関係が多いアプリでは
+  切り分けや更新が容易です。
+・アプリを更新したら、単一EXEを再ビルドし、インストーラーも再作成してください。
+・利用者に配布する前に、社内のソフトウェア配布・署名・ウイルス対策のルールを
+  確認してください。

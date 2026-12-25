@@ -53,6 +53,15 @@ def pass_all_checks(c, cid):
     assert r.status_code == 200, r.get_json()
 
 
+def pass_all_programs(c, cid):
+    d = detail(c, cid)
+    for program in d["programs"]:
+        program["result"] = "OK"
+    r = c.put(f"/api/cases/{cid}/programs",
+              json={"programs": d["programs"], "version_no": d["case"]["version_no"]})
+    assert r.status_code == 200, r.get_json()
+
+
 def test_login_required(client):
     assert client.get("/api/bootstrap").status_code == 401
     assert client.post("/api/login", json={"login_id": "kawamura", "password": "x"}).status_code == 401
@@ -60,6 +69,15 @@ def test_login_required(client):
 
 def test_full_flow_with_rounds_and_auto_checks(client):
     cid = new_case(client)
+    d = detail(client, cid)
+    assert [(p["menu"], p["name"], p["ptype"]) for p in d["programs"]] == [
+        ("販売管理", "受注入力", "パッケージ"),
+        ("販売管理", "売上計上", "パッケージ"),
+        ("販売管理", "請求書発行", "カスタマイズ"),
+        ("マスタ", "得意先マスタ保守", "パッケージ"),
+        ("月次", "月次締め処理", "カスタマイズ"),
+    ]
+    assert all(p["result"] == "未確認" for p in d["programs"])
     attachment = client.post(f"/api/cases/{cid}/attachments",
                              data={"file": (io.BytesIO(b"test evidence"), "evidence.txt")},
                              content_type="multipart/form-data")
@@ -81,6 +99,7 @@ def test_full_flow_with_rounds_and_auto_checks(client):
     assert client.put(f"/api/cases/{cid}/checks", json={"checks": d["checks"]}).status_code == 403
     login(client, "ishikawa")
     pass_all_checks(client, cid)
+    pass_all_programs(client, cid)
     d = detail(client, cid)
     d["checks"][7]["result"] = "NG"
     client.put(f"/api/cases/{cid}/checks", json={"checks": d["checks"], "version_no": d["case"]["version_no"]})
@@ -108,6 +127,7 @@ def test_full_flow_with_rounds_and_auto_checks(client):
     login(client, "ishikawa")
     status(client, cid, "検品中")
     pass_all_checks(client, cid)
+    pass_all_programs(client, cid)
     assert status(client, cid, "出荷承認待ち").status_code == 200
     # 出荷承認待ちは変更禁止
     d = detail(client, cid)
@@ -178,6 +198,7 @@ def test_independence(client):
     login(client, "ishikawa")
     status(client, cid, "検品中")
     pass_all_checks(client, cid)
+    pass_all_programs(client, cid)
     status(client, cid, "出荷承認待ち")
     login(client, "admin")
     r = client.post(f"/api/cases/{cid}/approve", json={"name": "石川", "date": "2030-01-01"})

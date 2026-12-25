@@ -19,6 +19,15 @@ CHECK_KINDS = ["検品", "承認出荷"]          # 検品＝判定前に全て�
 CHECK_TARGETS = ["共通", "パッケージ", "カスタマイズ"]
 DEFAULT_PASSWORD = "password"
 
+# 新規案件と初期サンプル案件に登録するプログラム確認の初期リスト
+DEFAULT_PROGRAMS = [
+    ("販売管理", "受注入力", "パッケージ"),
+    ("販売管理", "売上計上", "パッケージ"),
+    ("販売管理", "請求書発行", "カスタマイズ"),
+    ("マスタ", "得意先マスタ保守", "パッケージ"),
+    ("月次", "月次締め処理", "カスタマイズ"),
+]
+
 # 業務操作と連動して自動記録するチェック項目（auto_key）
 AUTO_KEYS = {
     "sendback": "差し戻し処理（差し戻し時）",
@@ -377,9 +386,6 @@ def _seed(con):
     ]
     task_names = ["受入検査", "機能確認", "結合テスト確認", "最終動作確認", "帳票出力確認", "データ移行確認", "最終動作確認", "受入検査"]
     task_due = [14, 6, -2, 3, 9, 1, -70, -50]
-    programs = [("販売管理", "受注入力", "パッケージ"), ("販売管理", "売上計上", "パッケージ"),
-                ("販売管理", "請求書発行", "カスタマイズ"), ("マスタ", "得意先マスタ保守", "パッケージ"),
-                ("月次", "月次締め処理", "カスタマイズ")]
     for i, (cu, sy, sa, en, ins, amt, pr, oo, do, st, hist) in enumerate(cases):
         created = dt(hist[0][2] - 2) if hist else dt(-3 - i)
         cid = con.execute(
@@ -389,11 +395,11 @@ def _seed(con):
              "カスタマイズ箇所：帳票レイアウト・締め処理" if i % 2 == 0 else "", en, created, created)).lastrowid
         add_checks(con, cid, "パッケージ・カスタマイズ")
         con.execute("INSERT INTO tasks(case_id,name,due_date) VALUES(?,?,?)", (cid, task_names[i], d(task_due[i])))
-        con.execute("INSERT INTO changes(case_id,ts,user,field,old,new) VALUES(?,?,?,?,?,?)",
-                    (cid, created, en, "状況", "", "検品依頼（新規登録）"))
         if i in (0, 2):
             con.executemany("INSERT INTO programs(case_id,seq,menu,name,ptype) VALUES(?,?,?,?,?)",
-                            [(cid, n + 1, m, p, t) for n, (m, p, t) in enumerate(programs)])
+                            [(cid, n + 1, m, p, t) for n, (m, p, t) in enumerate(DEFAULT_PROGRAMS)])
+        con.execute("INSERT INTO changes(case_id,ts,user,field,old,new) VALUES(?,?,?,?,?,?)",
+                    (cid, created, en, "状況", "", "検品依頼（新規登録）"))
         prev = "検品依頼"
         for rn, (res, ngs, so, jo) in enumerate(hist, start=1):
             defect = "；".join(f"No.{n} {NG_NOTE[n]}" for n in ngs)

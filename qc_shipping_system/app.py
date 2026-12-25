@@ -19,8 +19,8 @@ import backup
 import config
 import logo
 import notifier
-from database import (AUTO_KEYS, CHECK_KINDS, CHECK_TARGETS, RESULTS, ROLES, SOFT_TYPES, STATUSES, add_checks,
-                      close_db, get_db, init_db, now, snapshot_round)
+from database import (AUTO_KEYS, CHECK_KINDS, CHECK_TARGETS, DEFAULT_PROGRAMS, RESULTS, ROLES, SOFT_TYPES, STATUSES,
+                      add_checks, close_db, get_db, init_db, now, snapshot_round)
 from mailer import smtp_enabled
 from notifier import split_names
 
@@ -380,6 +380,8 @@ def create_case():
         f"VALUES({','.join('?' * len(CASE_FIELDS))},'検品依頼',?,?,?)",
         [v[f] for f in CASE_FIELDS] + [me(), ts, ts]).lastrowid
     add_checks(db, cid, v["soft_type"])
+    db.executemany("INSERT INTO programs(case_id,seq,menu,name,ptype) VALUES(?,?,?,?,?)",
+                   [(cid, n + 1, menu, name, ptype) for n, (menu, name, ptype) in enumerate(DEFAULT_PROGRAMS)])
     db.execute("INSERT INTO tasks(case_id,name,due_date) VALUES(?,?,?)", (cid, "受入検査", v["due_date"]))
     record(cid, "状況", "", "検品依頼（新規登録）")
     log(f"案件「{v['system']}」を検品依頼として登録しました。")

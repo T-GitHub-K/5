@@ -1,0 +1,31 @@
+事故略図作成ツール セットアップ手順（Windows 11）
+
+■ 必要なもの
+・Python 3.10以上（https://www.python.org/ 　インストール時に「Add python.exe to PATH」にチェック）
+・インターネット接続（地図と描画ライブラリ Fabric.js 5.3.0 を読み込むため）
+
+■ ファイル構成（同じフォルダに置く）
+app.py / editor.html / requirements.txt
+
+■ インストール（フォルダ内でコマンドプロンプトを開く）
+python -m venv venv
+venv\Scripts\activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+
+■ 起動
+venv\Scripts\activate
+streamlit run app.py
+ブラウザーで http://localhost:8501 が開きます。終了は Ctrl + C。
+
+■ 使い方
+1. 住所を入力して Enter
+2. Windowsキー + Shift + S で地図を範囲選択（クリップボードにコピー）
+3. 「2. 略図を編集する」で白い画面をクリックし、Ctrl + V
+4. 部品を追加。ドラッグで移動、四隅で拡大縮小、上の丸いハンドルで回転
+5. 「PNGでダウンロード」で保存
+
+■ 注意
+・ブラウザーを再読み込みすると編集内容は消えます。
+・地図を貼り直すと画面の高さが変わります。部品を置く前に貼り付けてください。
+・Googleマップの画像は、出典表示が写るように切り取り、利用規約を確認して使ってください。
