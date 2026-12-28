@@ -26,6 +26,7 @@ import company_agent.agent as agent_module
 from company_agent.manual_generator import generate_system_manual_docx
 from company_agent.tools import extract_any_bytes_text, save_staged_uploads
 from company_agent import copilot_client
+from company_agent import workiq_client
 
 HISTORY_DIR = BASE_DIR / "company_agent" / "_chat_history"
 
@@ -968,7 +969,7 @@ with st.sidebar:
     st.subheader("🔎 検索・診断エンジン")
     st.radio(
         "回答に使用するAI",
-        options=("Gemini", "Microsoft 365 Copilot"),
+        options=("Gemini", "Microsoft 365 Copilot", "Microsoft Work IQ"),
         key="ai_engine",
     )
     if st.session_state.ai_engine == "Microsoft 365 Copilot":
@@ -1004,6 +1005,14 @@ with st.sidebar:
 
         if st.session_state.copilot_auth_error:
             st.error(f"Copilot認証エラー: {st.session_state.copilot_auth_error}")
+    elif st.session_state.ai_engine == "Microsoft Work IQ":
+        if workiq_client.is_configured():
+            st.caption("Microsoft Work IQ CLIを使ってMicrosoft 365の情報を検索します。")
+        else:
+            st.warning(
+                "Work IQを利用するにはNode.jsとMicrosoft Work IQ CLIが必要です。"
+                "詳細はcompany_agent/COPILOT_SETUP.mdを確認してください。"
+            )
 
     if st.session_state.logged_user_key:
         st.success(f"🟢 **{st.session_state.logged_display_name}** さん（自動保存ON）")
@@ -1400,6 +1409,21 @@ with chat_col:
                     ) as exc:
                         answer_text = f"⚠️ Microsoft 365 Copilotを利用できません: {exc}"
                         steps_log.append("⚠️ Microsoft 365 Copilotの処理に失敗")
+                elif engine == "Microsoft Work IQ":
+                    try:
+                        if uploaded_files:
+                            raise workiq_client.WorkIQError(
+                                "Work IQにはこのアプリからファイルを添付できません。"
+                                "Microsoft 365上のデータを指定して質問してください。"
+                            )
+                        answer_text = workiq_client.ask(display_text)
+                        steps_log.append("✅ Microsoft Work IQが回答を作成")
+                    except workiq_client.WorkIQConfigurationError as exc:
+                        answer_text = f"⚠️ Microsoft Work IQを利用できません: {exc}"
+                        steps_log.append("⚠️ Microsoft Work IQの設定を確認してください")
+                    except workiq_client.WorkIQError as exc:
+                        answer_text = f"⚠️ Microsoft Work IQを利用できません: {exc}"
+                        steps_log.append("⚠️ Microsoft Work IQの処理に失敗")
                 else:
                     try:
                         st.session_state.event_loop.run_until_complete(_run_turn())
