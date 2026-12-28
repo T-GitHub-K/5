@@ -261,10 +261,10 @@ def generate_system_manual_docx() -> bytes:
     # 第7章
     body.append(_w_p_heading1("7. 起動コマンド・社内LAN共有方法（管理者向け）"))
     body.append(_w_p_text("作業フォルダ（ai_workspace）で仮想環境を有効化し、以下のコマンドで起動します。"))
-    body.append(_w_code_block := _w_p_code("streamlit run ui_app.py --server.address 0.0.0.0 --server.port 8501"))
+    body.append(_w_code_block := _w_p_code("streamlit run ui_app.py --server.address 0.0.0.0 --server.port 8599"))
     body.append(
         _w_p_text(
-            "同じ社内Wi-Fi／社内LANに接続している他の社員のPCからは、ブラウザで「http://親機PCのIPアドレス:8501」を開くだけで利用できます（社員側PCへのPythonインストールは不要です）。"
+            "同じ社内Wi-Fi／社内LANに接続している他の社員のPCからは、ブラウザで「http://親機PCのIPアドレス:8599」を開くだけで利用できます（社員側PCへのPythonインストールは不要です）。"
         )
     )
 

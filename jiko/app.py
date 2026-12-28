@@ -1,3 +1,4 @@
+import base64
 from pathlib import Path
 from urllib.parse import quote
 
@@ -31,4 +32,8 @@ with map_tab:
         show(f'<iframe src="{url}" width="100%" height="600" style="border:0"></iframe>', 620)
 
 with edit_tab:
-    show(Path(__file__).with_name("editor.html").read_text(encoding="utf-8"), 860)
+    editor_path = Path(__file__).with_name("editor.html")
+    editor_html = editor_path.read_text(encoding="utf-8")
+    motorcycle_image = editor_path.parent / "assets" / "motorcycle.jpg"
+    image_data = base64.b64encode(motorcycle_image.read_bytes()).decode("ascii")
+    show(editor_html.replace("__MOTORCYCLE_IMAGE_DATA__", image_data), 860)

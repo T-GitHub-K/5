@@ -13,6 +13,8 @@ import yaml
 import streamlit as st
 import streamlit.components.v1 as components
 from dotenv import load_dotenv
+from authlib.integrations.base_client.errors import OAuthError
+import requests
 
 # 1. APIキー(.env)をエージェント読み込みより先にセットする
 BASE_DIR = Path(__file__).parent
@@ -23,6 +25,7 @@ from google.genai import types
 import company_agent.agent as agent_module
 from company_agent.manual_generator import generate_system_manual_docx
 from company_agent.tools import extract_any_bytes_text, save_staged_uploads
+from company_agent import copilot_client
 
 HISTORY_DIR = BASE_DIR / "company_agent" / "_chat_history"
 
@@ -140,6 +143,7 @@ def _serialize_sessions(sessions: dict) -> dict:
                     "files": [str(fn) for fn in (m.get("files") or [])],
                     "images_b64": b64_imgs,
                     "steps": [str(st_item) for st_item in (m.get("steps") or [])],
+                    "engine": str(m.get("engine", "")),
                 }
             )
         out[sid] = {
@@ -168,6 +172,7 @@ def _deserialize_sessions(raw_sessions: dict) -> dict:
                     "files": m.get("files", []),
                     "images": imgs,
                     "steps": m.get("steps", []),
+                    "engine": m.get("engine", ""),
                 }
             )
         out[sid] = {
@@ -285,6 +290,44 @@ if "show_tree_drawer" not in st.session_state:
 
 if "show_knowledge_layer" not in st.session_state:
     st.session_state.show_knowledge_layer = True
+
+if "ai_engine" not in st.session_state:
+    st.session_state.ai_engine = "Gemini"
+if "copilot_conversation_ids" not in st.session_state:
+    st.session_state.copilot_conversation_ids = {}
+if "copilot_auth_error" not in st.session_state:
+    st.session_state.copilot_auth_error = None
+
+
+def _complete_copilot_sign_in() -> None:
+    code = st.query_params.get("code")
+    oauth_error = st.query_params.get("error")
+    if not code and not oauth_error:
+        return
+
+    st.session_state.ai_engine = "Microsoft 365 Copilot"
+    try:
+        if oauth_error:
+            description = st.query_params.get("error_description", oauth_error)
+            raise ValueError(f"Microsoftサインインに失敗しました: {description}")
+
+        state = st.query_params.get("state", "")
+        st.session_state.copilot_token = copilot_client.exchange_authorization_code(
+            code=code,
+            wrapped_state=state,
+        )
+        st.session_state.ai_engine = "Microsoft 365 Copilot"
+        st.session_state.copilot_auth_error = None
+    except (OAuthError, requests.RequestException, ValueError) as exc:
+        st.session_state.copilot_auth_error = str(exc)
+    finally:
+        st.session_state.pop("copilot_oauth_state", None)
+        st.session_state.pop("copilot_code_verifier", None)
+        st.session_state.pop("copilot_auth_url", None)
+        st.query_params.clear()
+
+
+_complete_copilot_sign_in()
 
 
 def refresh_agents_and_runner(rebuild_runner: bool = False):
@@ -922,6 +965,46 @@ def convert_uploaded_file_to_part(uploaded_file) -> types.Part:
 with st.sidebar:
     st.title("🏢 総合AIメニュー")
 
+    st.subheader("🔎 検索・診断エンジン")
+    st.radio(
+        "回答に使用するAI",
+        options=("Gemini", "Microsoft 365 Copilot"),
+        key="ai_engine",
+    )
+    if st.session_state.ai_engine == "Microsoft 365 Copilot":
+        if not copilot_client.is_configured():
+            st.warning(
+                "Copilot接続にはcompany_agent/.envのTenant ID、Client ID、"
+                "Client Secretの設定が必要です。"
+            )
+        elif st.session_state.get("copilot_token"):
+            st.success("Microsoft 365 Copilotにサインイン済み")
+            if st.button("Microsoftサインインを解除", use_container_width=True):
+                st.session_state.pop("copilot_token", None)
+                st.session_state.copilot_conversation_ids.clear()
+                st.rerun()
+        else:
+            st.caption("Microsoft 365 Copilot Chat API（プレビュー）を利用します。")
+            if st.button("Microsoft 365 Copilotにサインイン", use_container_width=True):
+                try:
+                    auth_url, _ = (
+                        copilot_client.create_authorization_request()
+                    )
+                    st.session_state.copilot_auth_url = auth_url
+                    st.session_state.copilot_auth_error = None
+                except copilot_client.CopilotConfigurationError as exc:
+                    st.session_state.copilot_auth_error = str(exc)
+
+            if st.session_state.get("copilot_auth_url"):
+                st.link_button(
+                    "Microsoftで認証を続ける",
+                    st.session_state.copilot_auth_url,
+                    use_container_width=True,
+                )
+
+        if st.session_state.copilot_auth_error:
+            st.error(f"Copilot認証エラー: {st.session_state.copilot_auth_error}")
+
     if st.session_state.logged_user_key:
         st.success(f"🟢 **{st.session_state.logged_display_name}** さん（自動保存ON）")
         saved_count = sum(1 for s in st.session_state.sessions.values() if s.get("messages"))
@@ -1113,10 +1196,15 @@ with chat_col:
     st.header("💁 社内総合AIエージェント（総合受付）")
     
     # ★ ここを追加：タイトルのすぐ下に小さく控えめなグレー文字で現在稼働中のモデル名を表示
+    engine_detail = (
+        f" ({agent_module.MODEL_NAME})"
+        if st.session_state.ai_engine == "Gemini"
+        else ""
+    )
     st.markdown(
         f'<div style="font-size: 0.75rem; color: rgba(128, 134, 139, 0.88); '
         f'margin-top: -14px; margin-bottom: 8px; letter-spacing: 0.03em;">'
-        f'Model: {agent_module.MODEL_NAME}</div>',
+        f'利用エンジン: {st.session_state.ai_engine}{engine_detail}</div>',
         unsafe_allow_html=True,
     )
 
@@ -1127,6 +1215,8 @@ with chat_col:
 
     for msg in current_sess["messages"]:
         with st.chat_message(msg["role"]):
+            if msg["role"] == "assistant" and msg.get("engine"):
+                st.caption(f"回答エンジン: {msg['engine']}")
             if msg.get("files"):
                 st.caption("📎 添付ファイル: " + " / ".join(f"`{fn}`" for fn in msg["files"]))
             if msg.get("images"):
@@ -1204,6 +1294,8 @@ with chat_col:
         message_parts.append(types.Part(text=prior_context_prefix + file_note + display_text))
 
         with st.chat_message("assistant"):
+            engine = st.session_state.ai_engine
+            st.caption(f"回答エンジン: {engine}")
             steps_log = []
             final_chunks = []
 
@@ -1274,17 +1366,56 @@ with chat_col:
                             final_chunks.append("\n".join(texts))
                             steps_log.append(f"✅ **{author}** が回答を作成完了")
 
-            with st.spinner("添付ファイルの解析・最適な担当エージェントでの処理を行っています..."):
-                try:
-                    st.session_state.event_loop.run_until_complete(_run_turn())
-                    answer_text = (
-                        "\n\n".join(final_chunks) if final_chunks else "処理が完了しました。"
-                    )
-                except Exception as e:
-                    answer_text = f"⚠️ エラーが発生しました: `{e}`\n\n左メニューの「➕ 新しいチャットを始める」から再度お試しください。"
+            with st.spinner(f"{engine}で検索・診断を実行しています..."):
+                if engine == "Microsoft 365 Copilot":
+                    try:
+                        if uploaded_files:
+                            raise copilot_client.CopilotConfigurationError(
+                                "Microsoft 365 Copilot Chat APIは添付ファイルに対応していません。"
+                                "添付ファイルを使う場合はGeminiに切り替えてください。"
+                            )
+                        token = st.session_state.get("copilot_token")
+                        if not token:
+                            raise copilot_client.CopilotConfigurationError(
+                                "サイドバーからMicrosoft 365 Copilotにサインインしてください。"
+                            )
+                        access_token, refreshed_token = (
+                            copilot_client.get_valid_access_token(token)
+                        )
+                        st.session_state.copilot_token = refreshed_token
+                        answer_text, conversation_id = copilot_client.chat(
+                            display_text,
+                            access_token,
+                            st.session_state.copilot_conversation_ids.get(current_id),
+                        )
+                        st.session_state.copilot_conversation_ids[current_id] = (
+                            conversation_id
+                        )
+                        steps_log.append("✅ Microsoft 365 Copilot Chat APIが回答を作成")
+                    except (
+                        OAuthError,
+                        requests.RequestException,
+                        copilot_client.CopilotApiError,
+                        copilot_client.CopilotConfigurationError,
+                    ) as exc:
+                        answer_text = f"⚠️ Microsoft 365 Copilotを利用できません: {exc}"
+                        steps_log.append("⚠️ Microsoft 365 Copilotの処理に失敗")
+                else:
+                    try:
+                        st.session_state.event_loop.run_until_complete(_run_turn())
+                        answer_text = (
+                            "\n\n".join(final_chunks) if final_chunks else "処理が完了しました。"
+                        )
+                    except Exception as e:
+                        answer_text = f"⚠️ エラーが発生しました: `{e}`\n\n左メニューの「➕ 新しいチャットを始める」から再度お試しください。"
 
             current_sess["messages"].append(
-                {"role": "assistant", "content": answer_text, "steps": steps_log}
+                {
+                    "role": "assistant",
+                    "content": answer_text,
+                    "steps": steps_log,
+                    "engine": engine,
+                }
             )
 
             inv_num = len(current_sess["invocations"]) + 1

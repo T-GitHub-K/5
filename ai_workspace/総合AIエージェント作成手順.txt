@@ -187,7 +187,7 @@ text
  
 
 ■起動コマンド、モジュールテキスト書き出し
-streamlit run ui_app.py --server.address 0.0.0.0 --server.port 8501
+streamlit run ui_app.py --server.address 0.0.0.0 --server.port 8599
  起動コマンド　ソースが変わってもリロードしてくれる。
  adk web --reload_agents
 
