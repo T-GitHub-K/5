@@ -1,56 +1,147 @@
 <meta charset="utf-8">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.0/fabric.min.js"></script>
+<script src="data:text/javascript;base64,__FABRIC_JS_DATA__"></script>
+<script src="data:text/javascript;base64,__JSPDF_JS_DATA__"></script>
 <style>
 body{margin:0;font:14px "Meiryo","Yu Gothic UI",sans-serif;background:#f7f9fc;color:#1d2733}
-.bar{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:0 0 7px;padding:7px;border:1px solid #dbe3ed;background:#fff;border-radius:8px}
+.layout{display:grid;grid-template-columns:280px minmax(0,1fr);gap:10px;height:820px}
+.sidebar{overflow:auto;border:1px solid #dbe3ed;border-radius:8px;background:#eef3f8;padding:8px}
+.editor-area{min-width:0;display:flex;flex-direction:column;gap:7px}
+.bar{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:0;padding:7px;border:1px solid #dbe3ed;background:#fff;border-radius:8px}
 .bar b{width:4.5em;color:#34495e}
 button{padding:6px 10px;border:1px solid #aab7c5;background:#f3f6fa;color:#203040;border-radius:6px;cursor:pointer;box-shadow:0 1px 1px rgba(31,48,73,.05)}
 button:hover{background:#eaf1f8;border-color:#7f95ab}
 button.on{background:#1f5fbf;border-color:#1f5fbf;color:#fff}
+.primary-button{background:#ff4b4b;border-color:#ff4b4b;color:#fff}
+.primary-button:hover{background:#e04343;border-color:#e04343}
 input{vertical-align:middle}
-.parts-panel{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:7px;margin-bottom:7px}
+.parts-panel{display:grid;grid-template-columns:1fr;gap:7px;margin-bottom:7px}
 .part-category{align-content:start;margin:0;padding:0;border:1px solid #dbe3ed;border-radius:8px;background:#fff;overflow:hidden}
 .category-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;text-align:left;border:0;border-radius:0;background:#f3f6fa;font-weight:bold}
 .category-toggle[aria-expanded="true"]{background:#eaf1f8}
-.category-items{display:flex;flex-wrap:wrap;gap:5px;padding:7px}
+.category-items{display:flex;flex-direction:column;gap:5px;padding:7px}
+.category-items button{text-align:left}
 .category-items[hidden]{display:none}
 .category-toggle .chevron{transition:transform .15s}
 .category-toggle[aria-expanded="true"] .chevron{transform:rotate(180deg)}
-#wrap{overflow:auto;border-radius:8px;border:1px solid #7c8b9a;background:#fff}
-.canvas-container{border:0}
+#wrap{flex:1;min-height:0;overflow:auto;border-radius:8px;border:1px solid #7c8b9a;background:#fff}
+.canvas-container{border:0;position:relative}
+.grid-overlay{position:absolute;left:0;top:0;z-index:5;pointer-events:none}
+.sidebar-section{margin-bottom:7px;border:1px solid #dbe3ed;border-radius:8px;background:#fff;padding:7px}
+.sidebar-section h2{margin:0 0 7px;font-size:14px;color:#34495e}
+.sidebar .bar{display:block;border:0;padding:0;background:transparent}
+.sidebar .bar b{display:block;width:auto;margin-bottom:5px}
+.sidebar .bar button{margin:2px}
+.sidebar #tools button{width:100%;margin:2px 0;text-align:left}
+.sidebar details summary{cursor:pointer;font-weight:bold;color:#34495e;padding:3px 0}
+.sidebar details[open] summary{margin-bottom:8px}
+@media(max-width:900px){.layout{grid-template-columns:220px minmax(0,1fr)}}
 </style>
-<div class="parts-panel" id="parts" aria-label="事故略図の部品"></div>
-<div class="bar" id="tools"><b>描画</b></div>
-<div class="bar"><b>編集</b>
- 色<input type="color" id="color" value="#d92b2b">
- 線の太さ<input type="number" id="width" value="4" min="1" max="30" style="width:4em">
+<div class="layout">
+<aside class="sidebar" aria-label="部品と図面操作">
+<div class="sidebar-section"><h2>部品</h2><div class="parts-panel" id="parts" aria-label="事故略図の部品"></div></div>
+<div class="sidebar-section"><h2>標識</h2><div class="bar">
+ 制限速度
+ <select id="speedPreset" onchange="$('speedValue').value=this.value">
+ <option value="5">5</option><option value="30">30</option><option value="40" selected>40</option>
+ <option value="50">50</option><option value="60">60</option><option value="70">70</option>
+ <option value="80">80</option><option value="90">90</option><option value="100">100</option>
+ <option value="110">110</option><option value="120">120</option>
+ </select>
+ <input type="number" id="speedValue" value="40" min="5" max="120" step="1" style="width:5em"
+ onchange="this.value=Math.max(5,Math.min(120,parseInt(this.value,10)||40))"> km/h
+</div></div>
+<div class="sidebar-section"><details><summary>描画モード</summary><div class="bar" id="tools"></div></details></div>
+<div class="sidebar-section"><h2>操作</h2>
+<div class="bar">
+ <button onclick="undo()">元に戻す</button><button onclick="redo()">やり直す</button>
+ <label><input type="checkbox" id="gridToggle" onchange="toggleGrid()">グリッド</label>
+ <label><input type="checkbox" id="snapToggle">スナップ</label>
+</div></div>
+<div class="sidebar-section"><details><summary>編集</summary><div class="bar">
+ 描画・選択色<input type="color" id="color" value="#d92b2b">
+ 線<input type="number" id="width" value="4" min="1" max="30" style="width:4em">
  <label><input type="checkbox" id="dash">点線</label>
- <button onclick="turn(-15)">左に15°</button><button onclick="turn(15)">右に15°</button>
- <button onclick="turn(90)">90°回転</button>
+ <button onclick="turn(-15)">左15°</button><button onclick="turn(15)">右15°</button>
+ <button onclick="turn(90)">90°</button>
  <button onclick="order('bringToFront')">前面へ</button><button onclick="order('sendToBack')">背面へ</button>
  <button onclick="del()">削除</button>
  <button onclick="if(confirm('部品と図形をすべて削除しますか？')){cv.remove(...cv.getObjects())}">全削除</button>
-</div>
-<div class="bar"><b>標識</b>
- 速度制限
- <select id="speedPreset" onchange="$('speedValue').value=this.value">
- <option value="5">5</option>
-  <option value="30">30</option><option value="40" selected>40</option>
-  <option value="50">50</option><option value="60">60</option>
-  <option value="70">70</option><option value="80">80</option>
-  <option value="90">90</option><option value="100">100</option>
-  <option value="110">110</option><option value="120">120</option>
- </select>
- または手入力 <input type="number" id="speedValue" value="40" min="5" max="120" step="1" style="width:5em"
- onchange="this.value=Math.max(5,Math.min(120,parseInt(this.value,10)||40))"> km/h
-</div>
+ <button onclick="alignSelected('left')">左揃え</button><button onclick="alignSelected('center')">中央揃え</button><button onclick="alignSelected('right')">右揃え</button>
+</div></details></div>
+</aside>
+<main class="editor-area">
 <div class="bar"><b>画像</b>地図ファイル<input type="file" accept="image/*" onchange="load(this.files[0])">
- <button onclick="save()">PNGでダウンロード</button></div>
+ <button onclick="pasteImage()">貼り付け</button>
+ <button onclick="save()">PNGでダウンロード</button>
+ <button onclick="saveSvg()">SVGでダウンロード</button>
+ <button onclick="savePdf()">PDFでダウンロード</button>
+ <button class="primary-button" onclick="returnToMap()">地図選択に戻る</button></div>
 <div id="wrap"><canvas id="c" width="1000" height="650"></canvas></div>
+</main>
+</div>
 <script>
+function returnToMap(){
+  const button=window.parent.document.querySelector('.st-key-map-return-trigger button');
+  if(!button){alert('地図選択へ戻れませんでした。');return}
+  button.click();
+}
 const F=fabric, $=id=>document.getElementById(id);
-const motorcycleImageUrl='data:image/jpeg;base64,__MOTORCYCLE_IMAGE_DATA__';
+const motorcycleImageUrl='data:image/png;base64,__MOTORCYCLE_IMAGE_DATA__';
+const capturedMapUrl='data:image/png;base64,__CAPTURED_MAP_DATA__';
 const cv=new F.Canvas('c',{backgroundColor:'#fff',preserveObjectStacking:true});
+let history=[],historyIndex=-1,restoring=false;
+const gridOverlay=document.createElement('canvas');
+gridOverlay.className='grid-overlay';
+cv.wrapperEl.appendChild(gridOverlay);
+function drawGridOverlay(){
+  const width=cv.getWidth(),height=cv.getHeight();
+  gridOverlay.width=width;gridOverlay.height=height;
+  gridOverlay.style.width=`${width}px`;gridOverlay.style.height=`${height}px`;
+  const ctx=gridOverlay.getContext('2d');
+  ctx.clearRect(0,0,width,height);
+  if(!$('gridToggle').checked)return;
+  ctx.beginPath();
+  ctx.strokeStyle='rgba(45,75,105,.28)';
+  ctx.lineWidth=1;
+  for(let x=0.5;x<width;x+=25){ctx.moveTo(x,0);ctx.lineTo(x,height)}
+  for(let y=0.5;y<height;y+=25){ctx.moveTo(0,y);ctx.lineTo(width,y)}
+  ctx.stroke();
+}
+cv.on('after:render',drawGridOverlay);
+drawGridOverlay();
+function snapshot(){
+  if(restoring)return;
+  const state=JSON.stringify(cv.toJSON(['paint']));
+  if(history[historyIndex]===state)return;
+  history=history.slice(0,historyIndex+1);
+  history.push(state);historyIndex=history.length-1;
+  if(history.length>100){history.shift();historyIndex--}
+}
+function restore(state){
+  restoring=true;
+  cv.loadFromJSON(state,()=>{
+    cv.requestRenderAll();restoring=false;
+  });
+}
+function undo(){
+  if(historyIndex<=0)return;
+  historyIndex--;restore(history[historyIndex]);
+}
+function redo(){
+  if(historyIndex>=history.length-1)return;
+  historyIndex++;restore(history[historyIndex]);
+}
+['object:added','object:modified','object:removed'].forEach(event=>cv.on(event,snapshot));
+snapshot();
+function toggleGrid(){
+  drawGridOverlay();
+}
+function snapPoint(p){return $('snapToggle').checked?{x:Math.round(p.x/25)*25,y:Math.round(p.y/25)*25}:p}
+cv.on('object:moving',e=>{
+  if($('snapToggle').checked){
+    e.target.set({left:Math.round(e.target.left/25)*25,top:Math.round(e.target.top/25)*25});
+  }
+});
 const R=(x,y,w,h,f,o={})=>new F.Rect({left:x,top:y,width:w,height:h,fill:f,...o});
 const C=(x,y,r,f,o={})=>new F.Circle({left:x,top:y,radius:r,fill:f,originX:'center',originY:'center',...o});
 const T=(s,x,y,size,f)=>new F.Text(s,{left:x,top:y,fontSize:size,fill:f,fontWeight:'bold',originX:'center',originY:'center'});
@@ -256,7 +347,7 @@ function draw(a,b){
 }
 cv.on('mouse:down',e=>{
   if(mode==='select'||mode==='free')return;
-  const p=cv.getPointer(e.e);
+  const p=snapPoint(cv.getPointer(e.e));
   if(mode==='text'){const t=new F.IText('文字',{left:p.x,top:p.y,fontSize:24,fill:$('color').value});
     setMode('select');add(t);t.enterEditing();t.selectAll();return}
   start=p;
@@ -264,7 +355,7 @@ cv.on('mouse:down',e=>{
 cv.on('mouse:move',e=>{
   if(!start)return;
   if(shape)cv.remove(shape);
-  shape=draw(start,cv.getPointer(e.e));cv.add(shape);
+  shape=draw(start,snapPoint(cv.getPointer(e.e)));cv.add(shape);
 });
 cv.on('mouse:up',()=>{start=shape=null});
 function paint(o,c){
@@ -282,28 +373,87 @@ $('color').oninput=e=>{
 $('width').oninput=e=>cv.freeDrawingBrush.width=+e.target.value;
 function turn(d){const o=cv.getActiveObject();if(o){o.rotate((o.angle+d)%360);o.setCoords();cv.requestRenderAll()}}
 function order(f){const o=cv.getActiveObject();if(o){cv[f](o);cv.requestRenderAll()}}
+function alignSelected(kind){
+  const objects=cv.getActiveObjects();
+  if(objects.length<2)return;
+  const left=Math.min(...objects.map(o=>o.getBoundingRect().left));
+  const right=Math.max(...objects.map(o=>o.getBoundingRect().left+o.getBoundingRect().width));
+  const center=(left+right)/2;
+  objects.forEach(o=>{
+    const rect=o.getBoundingRect();
+    if(kind==='left')o.left-=rect.left-left;
+    if(kind==='right')o.left+=right-(rect.left+rect.width);
+    if(kind==='center')o.left+=center-(rect.left+rect.width/2);
+    o.setCoords();
+  });
+  cv.requestRenderAll();snapshot();
+}
 function del(){cv.remove(...cv.getActiveObjects());cv.discardActiveObject().requestRenderAll()}
+function setMapBackground(img){
+  const s=1000/img.width;
+  cv.setDimensions({width:1000,height:Math.round(img.height*s)});
+  cv.setBackgroundImage(img,cv.renderAll.bind(cv),{scaleX:s,scaleY:s});
+}
 function load(file){
   if(!file)return;
   const r=new FileReader();
-  r.onload=()=>F.Image.fromURL(r.result,img=>{
-    const s=1000/img.width;
-    cv.setDimensions({width:1000,height:Math.round(img.height*s)});
-    cv.setBackgroundImage(img,cv.renderAll.bind(cv),{scaleX:s,scaleY:s});
-  });
+  r.onload=()=>F.Image.fromURL(r.result,setMapBackground);
   r.readAsDataURL(file);
+}
+function pasteImage(){
+  if(!capturedMapUrl||capturedMapUrl.endsWith(',')){
+    alert('先に地図画面で範囲をコピーしてください。');
+    return;
+  }
+  F.Image.fromURL(capturedMapUrl,setMapBackground);
 }
 document.addEventListener('paste',e=>{
   const item=[...e.clipboardData.items].find(i=>i.type.startsWith('image/'));
   if(item){e.preventDefault();load(item.getAsFile())}
 });
 document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();return}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='y'){e.preventDefault();redo();return}
   if(e.key==='Delete'&&!cv.getActiveObject()?.isEditing)del();
+  if(!cv.getActiveObject()?.isEditing&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+    e.preventDefault();
+    const step=e.shiftKey?10:1;
+    cv.getActiveObjects().forEach(o=>{
+      if(e.key==='ArrowLeft')o.left-=step;
+      if(e.key==='ArrowRight')o.left+=step;
+      if(e.key==='ArrowUp')o.top-=step;
+      if(e.key==='ArrowDown')o.top+=step;
+      o.setCoords();
+    });
+    cv.requestRenderAll();snapshot();
+  }
 });
 function save(){
   cv.discardActiveObject().renderAll();
   const a=document.createElement('a');
   a.href=cv.toDataURL({format:'png',multiplier:2});a.download='事故略図.png';
   document.body.appendChild(a);a.click();a.remove();
+}
+function saveSvg(){
+  cv.discardActiveObject().renderAll();
+  const blob=new Blob([cv.toSVG()],{type:'image/svg+xml'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download='事故略図.svg';
+  document.body.appendChild(a);a.click();a.remove();
+  URL.revokeObjectURL(a.href);
+}
+function savePdf(){
+  cv.discardActiveObject().renderAll();
+  const PDF=window.jspdf?.jsPDF;
+  if(!PDF){alert('PDFライブラリを読み込めませんでした。');return}
+  const pdf=new PDF({orientation:cv.width>cv.height?'landscape':'portrait',unit:'mm',format:'a4'});
+  const pageWidth=pdf.internal.pageSize.getWidth();
+  const pageHeight=pdf.internal.pageSize.getHeight();
+  const margin=8;
+  const maxW=pageWidth-margin*2,maxH=pageHeight-margin*2;
+  const ratio=Math.min(maxW/cv.width,maxH/cv.height);
+  const w=cv.width*ratio,h=cv.height*ratio;
+  pdf.addImage(cv.toDataURL({format:'png',multiplier:2}),'PNG',(pageWidth-w)/2,(pageHeight-h)/2,w,h);
+  pdf.save('事故略図.pdf');
 }
 </script>
