@@ -62,7 +62,7 @@ if page == "map":
                 captured_image = select_screen_region()
                 if captured_image:
                     st.session_state["map_image_bytes"] = captured_image
-                    st.success("選択した地図をコピーしました。「略図を編集する」を押して編集画面で貼り付けてください。")
+                    st.success("選択した地図をコピーしました。「略図を編集する」を押し、編集画面で「切り取った地図を読み込む」を押してください。")
                 else:
                     st.info("地図の切り取りをキャンセルしました。")
         else:

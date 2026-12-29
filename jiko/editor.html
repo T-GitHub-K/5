@@ -14,6 +14,11 @@ button.on{background:#1f5fbf;border-color:#1f5fbf;color:#fff}
 .primary-button{background:#ff4b4b;border-color:#ff4b4b;color:#fff}
 .primary-button:hover{background:#e04343;border-color:#e04343}
 input{vertical-align:middle}
+#image-history{position:relative}
+#image-history-list{position:absolute;z-index:10;top:100%;right:0;display:flex;gap:6px;max-width:min(80vw,560px);overflow-x:auto;padding:8px;border:1px solid #dbe3ed;border-radius:6px;background:#fff;box-shadow:0 2px 8px rgba(31,48,73,.15)}
+#image-history-list[hidden]{display:none}
+.history-image{flex:0 0 82px;width:82px;height:62px;padding:3px}
+.history-image img{width:100%;height:100%;object-fit:contain}
 .parts-panel{display:grid;grid-template-columns:1fr;gap:7px;margin-bottom:7px}
 .part-category{align-content:start;margin:0;padding:0;border:1px solid #dbe3ed;border-radius:8px;background:#fff;overflow:hidden}
 .category-toggle{width:100%;display:flex;justify-content:space-between;align-items:center;text-align:left;border:0;border-radius:0;background:#f3f6fa;font-weight:bold}
@@ -71,10 +76,12 @@ input{vertical-align:middle}
 </aside>
 <main class="editor-area">
 <div class="bar"><b>画像</b>地図ファイル<input type="file" accept="image/*" onchange="load(this.files[0])">
- <button onclick="pasteImage()">貼り付け</button>
+ <button onclick="pasteImage()">切り取った地図を読み込む</button>
  <button onclick="save()">PNGでダウンロード</button>
  <button onclick="saveSvg()">SVGでダウンロード</button>
  <button onclick="savePdf()">PDFでダウンロード</button>
+ <button onclick="copyImageToClipboard()">編集中の画像をクリップボードにコピー</button>
+ <div id="image-history"><button type="button" onclick="toggleImageHistory()">クリップボード履歴 (0/10)</button><div id="image-history-list" hidden></div></div>
  <button class="primary-button" onclick="returnToMap()">地図選択に戻る</button></div>
 <div id="wrap"><canvas id="c" width="1000" height="650"></canvas></div>
 </main>
@@ -90,6 +97,8 @@ const motorcycleImageUrl='data:image/png;base64,__MOTORCYCLE_IMAGE_DATA__';
 const capturedMapUrl='data:image/png;base64,__CAPTURED_MAP_DATA__';
 const cv=new F.Canvas('c',{backgroundColor:'#fff',preserveObjectStacking:true});
 let history=[],historyIndex=-1,restoring=false;
+const imageHistory=[];
+const imageHistoryLimit=10;
 const gridOverlay=document.createElement('canvas');
 gridOverlay.className='grid-overlay';
 cv.wrapperEl.appendChild(gridOverlay);
@@ -394,22 +403,82 @@ function setMapBackground(img){
   cv.setDimensions({width:1000,height:Math.round(img.height*s)});
   cv.setBackgroundImage(img,cv.renderAll.bind(cv),{scaleX:s,scaleY:s});
 }
-function load(file){
+function addImageToHistory(dataUrl){
+  imageHistory.unshift(dataUrl);
+  if(imageHistory.length>imageHistoryLimit)imageHistory.pop();
+  renderImageHistory();
+}
+function renderImageHistory(){
+  const list=$('image-history-list');
+  list.replaceChildren();
+  imageHistory.forEach((dataUrl,index)=>{
+    const button=document.createElement('button');
+    const image=document.createElement('img');
+    button.type='button';
+    button.className='history-image';
+    button.title=`履歴 ${index+1} をダブルクリックして編集`;
+    button.setAttribute('aria-label',`クリップボード履歴 ${index+1} を編集`);
+    image.src=dataUrl;
+    image.alt=`履歴 ${index+1}`;
+    button.appendChild(image);
+    button.ondblclick=()=>applyImage(dataUrl,true);
+    list.appendChild(button);
+  });
+  $('image-history').querySelector('button').textContent=`クリップボード履歴 (${imageHistory.length}/${imageHistoryLimit})`;
+}
+function toggleImageHistory(){
+  const list=$('image-history-list');
+  list.hidden=!list.hidden;
+}
+function applyImage(dataUrl,replaceCanvas=false){
+  const image=new Image();
+  image.onload=()=>{
+    if(replaceCanvas){
+      restoring=true;
+      cv.clear();
+      cv.backgroundColor='#fff';
+      history=[];historyIndex=-1;
+    }
+    setMapBackground(new F.Image(image));
+    if(replaceCanvas){restoring=false;snapshot()}
+  };
+  image.onerror=()=>alert('画像を読み込めませんでした。');
+  image.src=dataUrl;
+}
+function readImageFile(file){
   if(!file)return;
-  const r=new FileReader();
-  r.onload=()=>F.Image.fromURL(r.result,setMapBackground);
-  r.readAsDataURL(file);
+  const reader=new FileReader();
+  reader.onload=()=>applyImage(reader.result);
+  reader.onerror=()=>alert('画像ファイルを読み込めませんでした。');
+  reader.readAsDataURL(file);
+}
+function load(file){
+  readImageFile(file);
 }
 function pasteImage(){
   if(!capturedMapUrl||capturedMapUrl.endsWith(',')){
     alert('先に地図画面で範囲をコピーしてください。');
     return;
   }
-  F.Image.fromURL(capturedMapUrl,setMapBackground);
+  applyImage(capturedMapUrl);
+}
+async function copyImageToClipboard(){
+  if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined'){
+    alert('このブラウザーでは画像をクリップボードにコピーできません。');
+    return;
+  }
+  try{
+    const dataUrl=cv.toDataURL({format:'png'});
+    const blobPromise=fetch(dataUrl).then(response=>response.blob());
+    await navigator.clipboard.write([new ClipboardItem({'image/png':blobPromise})]);
+    addImageToHistory(dataUrl);
+  }catch(error){
+    alert(`編集中の画像をクリップボードにコピーできませんでした。\n${error.message}`);
+  }
 }
 document.addEventListener('paste',e=>{
   const item=[...e.clipboardData.items].find(i=>i.type.startsWith('image/'));
-  if(item){e.preventDefault();load(item.getAsFile())}
+  if(item){e.preventDefault();readImageFile(item.getAsFile())}
 });
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();return}
